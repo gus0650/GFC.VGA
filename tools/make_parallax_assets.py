@@ -1,4 +1,4 @@
-# Generates the parallax example's PARALLAX.PCX tile sheet and three maps:
+# Generates the demo's parallax scene: PARALLAX.PCX tile sheet and three maps:
 # FAR.BIN (mountains, 20x4), NEAR.BIN (hills, 20x3), LEVEL.BIN (60x12).
 # Mountain and hill strips are drawn seamless (period 320 px) and cut into 16x16 tiles.
 import math, random, sys

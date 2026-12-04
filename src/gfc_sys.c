@@ -87,10 +87,10 @@ static void joy_update(void)
     btn_now[BTN_RIGHT] = x > joy_cx * 3 / 2;
     btn_now[BTN_UP]    = y < joy_cy / 2;
     btn_now[BTN_DOWN]  = y > joy_cy * 3 / 2;
-    btn_now[BTN_A] = !(b & 0x10);
-    btn_now[BTN_B] = !(b & 0x20);
-    btn_now[BTN_X] = !(b & 0x40);
-    btn_now[BTN_Y] = !(b & 0x80);
+    btn_now[BTN_1] = !(b & 0x10);
+    btn_now[BTN_2] = !(b & 0x20);
+    btn_now[BTN_3] = !(b & 0x40);
+    btn_now[BTN_4] = !(b & 0x80);
 }
 
 void gfc_input_update(void)

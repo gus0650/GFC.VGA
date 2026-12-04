@@ -31,7 +31,7 @@ Its API mirrors GFC.XNA: each C# class becomes a C struct plus functions with th
 | --- | --- |
 | Compiler | DJGPP cross-compiler, GCC 12.2 (`i586-pc-msdosdjgpp-gcc`) |
 | DPMI host | CWSDPMI r7 (in `third_party/cwsdpmi`, shipped next to the game) |
-| Target | 386 or better, VGA, DOS; Sound Blaster 16 and gameport optional |
+| Target | 386 or better (no FPU needed), VGA, DOS; Sound Blaster 16 and gameport optional |
 | Testing | DOSBox, or js-dos in a browser |
 
 ## Quick start

@@ -16,7 +16,7 @@ build_example() {
     out=build/$1
     rm -rf "$out"
     mkdir -p "$out/.jsdos" "$out/DATA"
-    $CC $CFLAGS -s -o "$out/$2" "examples/$1/$1.c" build/libgfc.a -lm
+    $CC $CFLAGS -s -o "$out/$2" "examples/$1/$1.c" build/libgfc.a
     rm -f "$out/$(basename "$2" .EXE).exe" "$out/$(basename "$2" .EXE)"
     cp third_party/cwsdpmi/CWSDPMI.EXE "$out/"
     cp examples/$1/DATA/* "$out/DATA/"
@@ -27,7 +27,6 @@ build_example() {
 }
 
 build_example demo DEMO.EXE
-build_example parallax PARALLAX.EXE
 
 # VHD: FreeDOS hard disk with the examples (needs mtools and qemu-img)
 tools/make_vhd.sh

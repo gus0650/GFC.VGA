@@ -10,7 +10,7 @@ IMG=build/vhd/gfcvga.img
 for t in curl unzip mcopy qemu-img; do
     command -v $t >/dev/null || { echo "make_vhd: $t not found, skipping VHD"; exit 0; }
 done
-[ -f build/demo/DEMO.EXE ] && [ -f build/parallax/PARALLAX.EXE ] || { echo "make_vhd: run build.sh first"; exit 1; }
+[ -f build/demo/DEMO.EXE ] || { echo "make_vhd: run build.sh first"; exit 1; }
 
 mkdir -p "$CACHE" build/vhd dist
 if [ ! -f "$CACHE/FD13LITE.img" ]; then
@@ -26,10 +26,11 @@ echo "drive c: file=\"$IMG\" offset=$((START * 512))" > "$MTOOLSRC"
 
 mdel c:/SETUP.BAT                          # FreeDOS installer, not needed
 mdeltree c:/PACKAGES
+mcopy -o web/fdconfig.sys c:/FDCONFIG.SYS  # no F5/F8 boot delay
 mcopy -o web/fdauto.bat c:/FDAUTO.BAT      # starts the demo after boot
 mmd c:/GFCVGA c:/GFCVGA/DATA
-mcopy build/demo/DEMO.EXE build/parallax/PARALLAX.EXE third_party/cwsdpmi/CWSDPMI.EXE c:/GFCVGA/
-mcopy build/demo/DATA/* build/parallax/DATA/* c:/GFCVGA/DATA/
+mcopy build/demo/DEMO.EXE third_party/cwsdpmi/CWSDPMI.EXE c:/GFCVGA/
+mcopy build/demo/DATA/* c:/GFCVGA/DATA/
 
 rm -f dist/GFCVGA.vhd
 qemu-img convert -f raw -O vpc -o subformat=fixed "$IMG" dist/GFCVGA.vhd

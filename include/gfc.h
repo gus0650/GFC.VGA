@@ -13,6 +13,18 @@
 #define GFC_ERR_FULL   -4
 #define GFC_ERR_NODEV  -5
 
+/* ---------- fixed point (16.16) ----------
+ * GFC.VGA uses no floating point, so it runs on 386 and 486SX machines without an FPU. */
+typedef long GfcFixed;
+
+#define GFC_FX_ONE        65536L
+#define GFC_FX(v)         ((GfcFixed)((v) * 65536.0))   /* constants only: folded by the compiler */
+#define GFC_FX_FROM_INT(i) ((GfcFixed)(i) * 65536L)
+#define GFC_FX_TO_INT(f)  ((int)((f) >> 16))           /* rounds down */
+
+static inline GfcFixed gfc_fx_mul(GfcFixed a, GfcFixed b) { return (GfcFixed)(((long long)a * b) >> 16); }
+static inline GfcFixed gfc_fx_div(GfcFixed a, GfcFixed b) { return (GfcFixed)(((long long)a * 65536) / b); }
+
 #define GFC_DEV_SB  1
 #define GFC_DEV_OPL 2
 #define GFC_DEV_JOY 3
@@ -131,10 +143,10 @@ typedef struct {
 
 int  gfc_particles_init(GfcParticles *p, const GfcTiledLayer *map, int solid, int max);
 void gfc_particles_free(GfcParticles *p);
-void gfc_particles_emit(GfcParticles *p, float x, float y, float vx, float vy,
-                        float spread, int count, float life, float gravity,
+void gfc_particles_emit(GfcParticles *p, GfcFixed x, GfcFixed y, GfcFixed vx, GfcFixed vy,
+                        GfcFixed spread, int count, GfcFixed life, GfcFixed gravity,
                         unsigned char hot, unsigned char cold);
-void gfc_particles_update(GfcParticles *p, float seconds);
+void gfc_particles_update(GfcParticles *p, GfcFixed seconds);
 void gfc_particles_draw(GfcParticles *p);
 void gfc_particles_clear(GfcParticles *p);
 int  gfc_particles_alive(const GfcParticles *p);
@@ -142,7 +154,7 @@ int  gfc_particles_alive(const GfcParticles *p);
 /* ---------- input ---------- */
 enum {
     KEY_ESC = 0x01, KEY_1 = 0x02, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9, KEY_0,
-    KEY_ENTER = 0x1C, KEY_LCTRL = 0x1D, KEY_LSHIFT = 0x2A, KEY_LALT = 0x38, KEY_SPACE = 0x39,
+    KEY_TAB = 0x0F, KEY_ENTER = 0x1C, KEY_LCTRL = 0x1D, KEY_LSHIFT = 0x2A, KEY_LALT = 0x38, KEY_SPACE = 0x39,
     KEY_Q = 0x10, KEY_W, KEY_E, KEY_R, KEY_T, KEY_Y, KEY_U, KEY_I, KEY_O, KEY_P,
     KEY_A = 0x1E, KEY_S, KEY_D, KEY_F, KEY_G, KEY_H, KEY_J, KEY_K, KEY_L,
     KEY_Z = 0x2C, KEY_X, KEY_C, KEY_V, KEY_B, KEY_N, KEY_M,
@@ -150,7 +162,12 @@ enum {
     KEY_UP = 0x48, KEY_LEFT = 0x4B, KEY_RIGHT = 0x4D, KEY_DOWN = 0x50
 };
 
-enum { BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_COUNT };
+enum { BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_1, BTN_2, BTN_3, BTN_4, BTN_COUNT };
+/* gameport buttons: 1, 2 = joystick 1 buttons, 3, 4 = joystick 2 buttons (4-button pads) */
+#define BTN_A BTN_1
+#define BTN_B BTN_2
+#define BTN_X BTN_3
+#define BTN_Y BTN_4
 
 void gfc_input_update(void);
 int  gfc_key_down(int key);

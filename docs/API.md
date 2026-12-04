@@ -21,6 +21,27 @@ Version 0.1 (proposal). Everything is declared in `gfc.h`.
 | `ParticleSystem` | `GfcParticles` |
 | `CollisionTool` | `gfc_collide()`, `gfc_tile_solid()` |
 | `Input` | `gfc_input_update()`, `gfc_key_*()`, `gfc_button_*()` |
+| `float` | `GfcFixed` (16.16 fixed point) |
+
+## Fixed point
+
+GFC.VGA uses no floating point, so it runs on machines without an FPU (386, 486SX, the MiSTer ao486 core). Fractional values are 16.16 fixed point:
+
+```c
+typedef long GfcFixed;                     /* 16 bits whole number, 16 bits fraction */
+
+#define GFC_FX_ONE           65536L        /* 1.0 */
+#define GFC_FX(v)            ...           /* constant to fixed: GFC_FX(0.5), GFC_FX(-120) */
+#define GFC_FX_FROM_INT(i)   ...           /* int variable to fixed */
+#define GFC_FX_TO_INT(f)     ...           /* fixed to int, rounds down */
+
+GfcFixed gfc_fx_mul(GfcFixed a, GfcFixed b);
+GfcFixed gfc_fx_div(GfcFixed a, GfcFixed b);
+```
+
+- Add and subtract fixed values with `+` and `-`; multiply or divide by an `int` with `*` and `/`.
+- Use `GFC_FX()` only with constants. The compiler turns those into integers; with a variable it would need the FPU.
+- Games should avoid `float` and `double` too, or link DJGPP's FPU emulator (`-lemu`), which is slow.
 
 ## Constants and error codes
 
@@ -222,16 +243,18 @@ typedef struct {
 
 int  gfc_particles_init(GfcParticles *p, const GfcTiledLayer *map, int solid, int max);
 void gfc_particles_free(GfcParticles *p);
-void gfc_particles_emit(GfcParticles *p, float x, float y, float vx, float vy,
-                        float spread, int count, float life, float gravity,
+void gfc_particles_emit(GfcParticles *p, GfcFixed x, GfcFixed y, GfcFixed vx, GfcFixed vy,
+                        GfcFixed spread, int count, GfcFixed life, GfcFixed gravity,
                         unsigned char hot, unsigned char cold);
-void gfc_particles_update(GfcParticles *p, float seconds);
+void gfc_particles_update(GfcParticles *p, GfcFixed seconds);
 void gfc_particles_draw(GfcParticles *p);
 void gfc_particles_clear(GfcParticles *p);
 ```
 
 - `map` may be `NULL` for particles that do not collide.
+- All values except `count`, `hot` and `cold` are 16.16 fixed point, for example `gfc_particles_emit(&p, x, y, 0, GFC_FX(-150), GFC_FX(0.35), 2, GFC_FX(1.1), GFC_FX(260), 240, 255)`.
 - `emit` starts `count` particles at `x, y`, moving with `vx, vy` (pixels per second) turned by a random angle of up to ±`spread` radians, at 50–100 % of that speed. Each lives about `life` seconds (60–100 %).
+- `update` advances all particles by `seconds`, for example `GFC_FX(1.0 / 70)` per frame.
 - When all slots are used, the oldest particle is reused.
 - Colour fade: a particle walks the palette from index `hot` to index `cold` over its life, so the game keeps a colour ramp between those two indices in its palette (for example 240–255).
 
@@ -246,7 +269,7 @@ int  gfc_key_down(int key);               /* held now */
 int  gfc_key_pressed(int key);            /* went down since the last update (WasPressedThisFrame) */
 int  gfc_key_released(int key);
 
-int  gfc_button_down(int button);
+int  gfc_button_down(int button);         /* BTN_UP ... BTN_4 */
 int  gfc_button_pressed(int button);
 int  gfc_button_released(int button);
 
@@ -254,9 +277,11 @@ int  gfc_joy_present(void);
 void gfc_joy_calibrate(void);             /* takes the current stick position as centre */
 ```
 
-Keys are PC scancodes: `KEY_ESC`, `KEY_ENTER`, `KEY_SPACE`, `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`, `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_F1` … `KEY_F10`, `KEY_LCTRL`, `KEY_LALT`, `KEY_LSHIFT`.
+Keys are PC scancodes: `KEY_ESC`, `KEY_TAB`, `KEY_ENTER`, `KEY_SPACE`, `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`, `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_F1` … `KEY_F10`, `KEY_LCTRL`, `KEY_LALT`, `KEY_LSHIFT`.
 
-Buttons: `BTN_UP`, `BTN_DOWN`, `BTN_LEFT`, `BTN_RIGHT` (stick 1 read as a D-pad), `BTN_A`, `BTN_B` (stick 1 buttons), `BTN_X`, `BTN_Y` (stick 2 buttons on 4-button pads).
+Buttons: `BTN_UP`, `BTN_DOWN`, `BTN_LEFT`, `BTN_RIGHT` (stick 1 read as a D-pad), `BTN_1`, `BTN_2` (stick 1 buttons), `BTN_3`, `BTN_4` (stick 2 buttons, used by 4-button pads). `BTN_A`, `BTN_B`, `BTN_X`, `BTN_Y` are aliases for `BTN_1` … `BTN_4`.
+
+On the MiSTer ao486 core, set the joystick mode to **4 buttons**: the core's buttons 1–4 are then `BTN_1` … `BTN_4`. In 2-button mode only `BTN_1` and `BTN_2` exist; the Gravis mode is not supported. Leave the stick centred while the program starts, because `gfc_init()` calibrates the centre.
 
 ## Text
 
