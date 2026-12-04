@@ -28,3 +28,6 @@ build_example() {
 
 build_example demo DEMO.EXE
 build_example parallax PARALLAX.EXE
+
+# VHD: FreeDOS hard disk with the examples (needs mtools and qemu-img)
+tools/make_vhd.sh
