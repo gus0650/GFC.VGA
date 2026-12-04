@@ -21,7 +21,7 @@
 #include <bios.h>
 #include "gfc.h"
 
-#define DEMO_VERSION "v0.5"       /* raise with every change to the demo or the library */
+#define DEMO_VERSION "v0.6"       /* raise with every change to the demo or the library */
 
 #define TILE     16
 #define MAP_Y    8                /* top 8 pixels hold the status line */

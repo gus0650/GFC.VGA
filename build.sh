@@ -28,5 +28,5 @@ build_example() {
 
 build_example demo DEMO.EXE
 
-# VHD: FreeDOS hard disk with the examples (needs mtools and qemu-img)
+# VHD: small bootable FreeDOS hard disk with the demo (needs mtools, qemu-img, python3)
 tools/make_vhd.sh
