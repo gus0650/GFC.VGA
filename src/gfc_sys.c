@@ -19,7 +19,8 @@ static int started;
 /* ======================= keyboard (int 9) ======================= */
 
 static volatile unsigned char key_live[128];
-static volatile unsigned char key_hit[128];        /* set on every key-down, cleared by gfc_input_update() */
+static volatile unsigned char key_hit[128];
+static volatile unsigned char key_last;            /* last key-down scancode, for diagnostics */        /* set on every key-down, cleared by gfc_input_update() */
 static unsigned char key_now[128], key_prev[128], key_tap[128];
 static _go32_dpmi_seginfo kb_old, kb_new;
 
@@ -28,7 +29,7 @@ static void kb_handler(void)
     unsigned char sc = inportb(0x60);
     if (sc != 0xE0) {                    /* extended prefix: next byte is the key */
         if (sc & 0x80) key_live[sc & 0x7F] = 0;
-        else { if (!key_live[sc]) key_hit[sc] = 1; key_live[sc] = 1; }   /* ignore typematic repeats */
+        else { if (!key_live[sc]) key_hit[sc] = 1; key_live[sc] = 1; key_last = sc; }   /* ignore typematic repeats */
     }
     outportb(0x20, 0x20);
 }
@@ -38,6 +39,7 @@ static void kb_install(void)
 {
     _go32_dpmi_lock_data((void *)key_live, sizeof key_live);
     _go32_dpmi_lock_data((void *)key_hit, sizeof key_hit);
+    _go32_dpmi_lock_data((void *)&key_last, sizeof key_last);
     _go32_dpmi_lock_code(kb_handler, (char *)kb_handler_end - (char *)kb_handler);
     _go32_dpmi_get_protected_mode_interrupt_vector(9, &kb_old);
     kb_new.pm_offset = (unsigned long)kb_handler;
@@ -54,43 +56,75 @@ static void kb_remove(void)
 
 /* ======================= gameport (port 201h) ======================= */
 
-static int joy_ok, joy_cx, joy_cy;
+static int joy_ok, joy_axes_ok, joy_cx, joy_cy, joy_x, joy_y, joy_port = 0xFF;
 static unsigned char btn_now[BTN_COUNT], btn_prev[BTN_COUNT];
 
-/* Reads both axes of stick 1; returns 0 if the gameport does not answer. */
+/* PIT channel 0 counter. It counts down at 1.193 MHz whatever the CPU speed; uclock()
+ * (called in gfc_init before the gameport is used) sets it to mode 2, one step per tick. */
+static unsigned pit_read(void)
+{
+    outportb(0x43, 0x00);                /* latch channel 0 */
+    unsigned lo = inportb(0x40);
+    unsigned hi = inportb(0x40);
+    return lo | hi << 8;
+}
+
+#define JOY_TIMEOUT 12000                /* PIT ticks, about 10 ms */
+
+/* Reads both axes of stick 1: time from the trigger until bits 0 and 1 drop, in PIT ticks.
+ * Timing with the PIT instead of loop passes keeps the values independent of CPU speed.
+ * Returns 0 if an axis never settles, e.g. no stick connected. */
 static int joy_read(int *x, int *y)
 {
-    int cx = 0, cy = 0, n = 0;
+    int tx = -1, ty = -1;
+    unsigned t0 = pit_read();
     outportb(0x201, 0);
-    for (n = 0; n < 20000; n++) {
+    for (;;) {
         unsigned char v = inportb(0x201);
-        if (v & 1) cx++;
-        if (v & 2) cy++;
-        if (!(v & 3)) break;
+        int dt = (int)((t0 - pit_read()) & 0xFFFF);
+        if (tx < 0 && !(v & 1)) tx = dt;
+        if (ty < 0 && !(v & 2)) ty = dt;
+        if (tx >= 0 && ty >= 0) break;
+        if (dt > JOY_TIMEOUT) return 0;
     }
-    if (n >= 20000) return 0;
-    *x = cx; *y = cy;
+    *x = tx > 0 ? tx : 1;
+    *y = ty > 0 ? ty : 1;
     return 1;
 }
 
-void gfc_joy_calibrate(void) { joy_ok = joy_read(&joy_cx, &joy_cy); }
-int  gfc_joy_present(void) { return joy_ok; }
+void gfc_joy_calibrate(void)
+{
+    joy_port = inportb(0x201);
+    joy_axes_ok = joy_read(&joy_cx, &joy_cy);
+    joy_ok = joy_axes_ok || joy_port != 0xFF;    /* no gameport reads as 0xFF */
+}
+
+int gfc_joy_present(void) { return joy_ok; }
+
+void gfc_joy_raw(int *x, int *y, int *cx, int *cy, int *port)
+{
+    *x = joy_x; *y = joy_y; *cx = joy_cx; *cy = joy_cy; *port = joy_port;
+}
 
 static void joy_update(void)
 {
     memset(btn_now, 0, sizeof btn_now);
     if (!joy_ok) return;
-    int x, y;
-    if (!joy_read(&x, &y)) return;
+
+    /* buttons: bits 4-7, 0 = pressed; read on their own so a failed axis read cannot hide them */
     unsigned char b = inportb(0x201);
-    btn_now[BTN_LEFT]  = x < joy_cx / 2;
-    btn_now[BTN_RIGHT] = x > joy_cx * 3 / 2;
-    btn_now[BTN_UP]    = y < joy_cy / 2;
-    btn_now[BTN_DOWN]  = y > joy_cy * 3 / 2;
+    joy_port = b;
     btn_now[BTN_1] = !(b & 0x10);
     btn_now[BTN_2] = !(b & 0x20);
     btn_now[BTN_3] = !(b & 0x40);
     btn_now[BTN_4] = !(b & 0x80);
+
+    if (joy_axes_ok && joy_read(&joy_x, &joy_y)) {
+        btn_now[BTN_LEFT]  = joy_x < joy_cx / 2;
+        btn_now[BTN_RIGHT] = joy_x > joy_cx * 3 / 2;
+        btn_now[BTN_UP]    = joy_y < joy_cy / 2;
+        btn_now[BTN_DOWN]  = joy_y > joy_cy * 3 / 2;
+    }
 }
 
 void gfc_input_update(void)
@@ -105,6 +139,7 @@ void gfc_input_update(void)
     joy_update();
 }
 
+int gfc_key_last(void)         { return key_last; }
 int gfc_key_down(int k)        { return k >= 0 && k < 128 && key_now[k]; }
 int gfc_key_pressed(int k)     { return k >= 0 && k < 128 && (key_tap[k] || (key_now[k] && !key_prev[k])); }
 int gfc_key_released(int k)    { return k >= 0 && k < 128 && !key_now[k] && key_prev[k]; }
@@ -156,8 +191,8 @@ int gfc_init(void)
     set_mode(0x13);
     load_font();
     kb_install();
+    t0 = uclock();                       /* also puts the PIT in mode 2, used by joy_read */
     gfc_joy_calibrate();
-    t0 = uclock();
     next_tick = 0;
     memset(back, 0, sizeof back);
     started = 1;

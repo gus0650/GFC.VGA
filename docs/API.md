@@ -275,13 +275,17 @@ int  gfc_button_released(int button);
 
 int  gfc_joy_present(void);
 void gfc_joy_calibrate(void);             /* takes the current stick position as centre */
+
+/* diagnostics */
+void gfc_joy_raw(int *x, int *y, int *cx, int *cy, int *port);  /* stick timing, centre, port 201h */
+int  gfc_key_last(void);                                          /* last key-down scancode */
 ```
 
 Keys are PC scancodes: `KEY_ESC`, `KEY_TAB`, `KEY_ENTER`, `KEY_SPACE`, `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`, `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_F1` … `KEY_F10`, `KEY_LCTRL`, `KEY_LALT`, `KEY_LSHIFT`.
 
 Buttons: `BTN_UP`, `BTN_DOWN`, `BTN_LEFT`, `BTN_RIGHT` (stick 1 read as a D-pad), `BTN_1`, `BTN_2` (stick 1 buttons), `BTN_3`, `BTN_4` (stick 2 buttons, used by 4-button pads). `BTN_A`, `BTN_B`, `BTN_X`, `BTN_Y` are aliases for `BTN_1` … `BTN_4`.
 
-On the MiSTer ao486 core, set the joystick mode to **4 buttons**: the core's buttons 1–4 are then `BTN_1` … `BTN_4`. In 2-button mode only `BTN_1` and `BTN_2` exist; the Gravis mode is not supported. Leave the stick centred while the program starts, because `gfc_init()` calibrates the centre.
+On the MiSTer ao486 core, set the joystick mode to **4 buttons**: the core's buttons 1–4 are then `BTN_1` … `BTN_4`. In 2-button mode only `BTN_1` and `BTN_2` exist; the Gravis mode is not supported. Leave the stick centred while the program starts, because `gfc_init()` calibrates the centre. Stick positions are timed with the PIT (1.193 MHz), so they do not depend on CPU speed.
 
 ## Text
 

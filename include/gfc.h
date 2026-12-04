@@ -177,6 +177,8 @@ int  gfc_button_down(int button);
 int  gfc_button_pressed(int button);
 int  gfc_button_released(int button);
 int  gfc_joy_present(void);
+void gfc_joy_raw(int *x, int *y, int *cx, int *cy, int *port);   /* diagnostics: axis counts, centre, port 201h */
+int  gfc_key_last(void);                                           /* diagnostics: last key-down scancode */
 void gfc_joy_calibrate(void);
 
 /* ---------- text ---------- */
