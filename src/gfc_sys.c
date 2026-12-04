@@ -5,10 +5,12 @@
 #include <string.h>
 #include <time.h>
 #include <pc.h>
+#include <dos.h>
 #include <dpmi.h>
 #include <go32.h>
 #include <sys/nearptr.h>
 #include <sys/movedata.h>
+#include <sys/farptr.h>
 #include "gfc.h"
 #include "gfc_internal.h"
 
@@ -16,6 +18,10 @@ static unsigned char back[GFC_W * GFC_H];
 static unsigned char *vga;
 static unsigned char font8[256 * 8];
 static int started;
+
+/* The PIT (channel 0) is set to TIMER_HZ by gfc_init; our own interrupt handler counts it. */
+#define TIMER_HZ 140
+#define PIT_DIV  (1193182 / TIMER_HZ)    /* 8522 PIT steps per timer tick */
 
 /* ======================= keyboard (int 9) ======================= */
 
@@ -60,8 +66,8 @@ static void kb_remove(void)
 static int joy_ok, joy_axes_ok, joy_cx, joy_cy, joy_x, joy_y, joy_port = 0xFF;
 static unsigned char btn_now[BTN_COUNT], btn_prev[BTN_COUNT];
 
-/* PIT channel 0 counter. It counts down at 1.193 MHz whatever the CPU speed; uclock()
- * (called in gfc_init before the gameport is used) sets it to mode 2, one step per tick. */
+/* PIT channel 0 counter. It counts down at 1.193 MHz whatever the CPU speed, from PIT_DIV
+ * to 1 and again (mode 2, set by the timer code in gfc_init). */
 static unsigned pit_read(void)
 {
     outportb(0x43, 0x00);                /* latch channel 0 */
@@ -70,23 +76,25 @@ static unsigned pit_read(void)
     return lo | hi << 8;
 }
 
-#define JOY_TIMEOUT 12000                /* PIT ticks, about 10 ms */
+#define JOY_TIMEOUT 8000                 /* PIT steps, about 7 ms */
 
-/* Reads both axes of stick 1: time from the trigger until bits 0 and 1 drop, in PIT ticks.
+/* Reads both axes of stick 1: time from the trigger until bits 0 and 1 drop, in PIT steps.
  * Timing with the PIT instead of loop passes keeps the values independent of CPU speed.
  * Returns 0 if an axis never settles, e.g. no stick connected. */
 static int joy_read(int *x, int *y)
 {
-    int tx = -1, ty = -1;
-    unsigned t0 = pit_read();
+    int tx = -1, ty = -1, elapsed = 0;
+    unsigned prev = pit_read();
     outportb(0x201, 0);
     for (;;) {
         unsigned char v = inportb(0x201);
-        int dt = (int)((t0 - pit_read()) & 0xFFFF);
-        if (tx < 0 && !(v & 1)) tx = dt;
-        if (ty < 0 && !(v & 2)) ty = dt;
+        unsigned now = pit_read();
+        elapsed += now <= prev ? (int)(prev - now) : (int)(prev + PIT_DIV - now);   /* counter wrapped */
+        prev = now;
+        if (tx < 0 && !(v & 1)) tx = elapsed;
+        if (ty < 0 && !(v & 2)) ty = elapsed;
         if (tx >= 0 && ty >= 0) break;
-        if (dt > JOY_TIMEOUT) return 0;
+        if (elapsed > JOY_TIMEOUT) return 0;
     }
     *x = tx > 0 ? tx : 1;
     *y = ty > 0 ? ty : 1;
@@ -150,18 +158,69 @@ int gfc_button_released(int b) { return b >= 0 && b < BTN_COUNT && !btn_now[b] &
 
 /* ======================= timer ======================= */
 
-static uclock_t t0, next_tick;
-#define TICK (UCLOCKS_PER_SEC / 70)
+/* Own timer interrupt at TIMER_HZ instead of uclock(), which miscounts on some machines
+ * (MiSTer ao486). The handler also advances the BIOS tick count at 18.2 Hz, so the DOS
+ * clock stays right without calling the old handler. */
+static volatile unsigned long timer_count, pit_accum;
+static _go32_dpmi_seginfo timer_old, timer_new;
+static unsigned long next_tick;
 
-unsigned long gfc_ticks(void) { return (unsigned long)((uclock() - t0) / TICK); }
-unsigned long gfc_ms(void)    { return (unsigned long)((uclock() - t0) * 1000 / UCLOCKS_PER_SEC); }
+static void timer_handler(void)
+{
+    timer_count++;
+    pit_accum += PIT_DIV;
+    if (pit_accum >= 65536) {
+        pit_accum -= 65536;
+        unsigned long t = _farpeekl(_dos_ds, 0x46C) + 1;
+        if (t >= 0x1800B0) { t = 0; _farpokeb(_dos_ds, 0x470, 1); }   /* midnight */
+        _farpokel(_dos_ds, 0x46C, t);
+    }
+    outportb(0x20, 0x20);
+}
+static void timer_handler_end(void) { }
+
+static void pit_set(unsigned div)
+{
+    outportb(0x43, 0x34);                /* channel 0, low+high byte, mode 2 */
+    outportb(0x40, div & 0xFF);
+    outportb(0x40, div >> 8);
+}
+
+static void timer_install(void)
+{
+    _go32_dpmi_lock_code(timer_handler, (char *)timer_handler_end - (char *)timer_handler);
+    _go32_dpmi_lock_data((void *)&timer_count, sizeof timer_count);
+    _go32_dpmi_lock_data((void *)&pit_accum, sizeof pit_accum);
+    _go32_dpmi_lock_data((void *)&_go32_info_block, sizeof _go32_info_block);   /* _dos_ds */
+    _go32_dpmi_get_protected_mode_interrupt_vector(8, &timer_old);
+    timer_new.pm_offset = (unsigned long)timer_handler;
+    timer_new.pm_selector = _go32_my_cs();
+    _go32_dpmi_allocate_iret_wrapper(&timer_new);
+    disable();
+    _go32_dpmi_set_protected_mode_interrupt_vector(8, &timer_new);
+    pit_set(PIT_DIV);
+    enable();
+}
+
+static void timer_remove(void)
+{
+    disable();
+    pit_set(0);                          /* 0 = 65536: the normal 18.2 Hz */
+    _go32_dpmi_set_protected_mode_interrupt_vector(8, &timer_old);
+    enable();
+    _go32_dpmi_free_iret_wrapper(&timer_new);
+}
+
+/* 70 Hz ticks and milliseconds since gfc_init() */
+unsigned long gfc_ticks(void) { return timer_count / 2; }
+unsigned long gfc_ms(void)    { return timer_count * 1000 / TIMER_HZ; }
 
 void gfc_wait_tick(void)
 {
-    uclock_t now = uclock();
-    if (next_tick == 0 || now - next_tick > TICK * 10) next_tick = now;   /* resync after a stall */
-    while (uclock() < next_tick) ;
-    next_tick += TICK;
+    unsigned long now = timer_count;
+    if ((long)(now - next_tick) > 20) next_tick = now;   /* resync after a stall (signed: next_tick may be ahead) */
+    while ((long)(timer_count - next_tick) < 0) ;
+    next_tick += 2;                              /* 2 timer ticks = 1/70 s */
 }
 
 /* ======================= system ======================= */
@@ -192,10 +251,10 @@ int gfc_init(void)
     set_mode(0x13);
     load_font();
     kb_install();
-    t0 = uclock();                       /* also puts the PIT in mode 2, used by joy_read */
+    timer_install();                     /* also puts the PIT in mode 2, used by joy_read */
     gfc_joy_calibrate();
     gfc_audio_init();
-    next_tick = 0;
+    next_tick = timer_count;
     memset(back, 0, sizeof back);
     started = 1;
     return GFC_OK;
@@ -205,6 +264,7 @@ void gfc_shutdown(void)
 {
     if (!started) return;
     gfc_audio_shutdown();
+    timer_remove();
     kb_remove();
     set_mode(0x03);
     __djgpp_nearptr_disable();

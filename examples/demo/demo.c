@@ -14,17 +14,18 @@
  *
  * Pad buttons are gameport buttons 1-4 (MiSTer ao486: use the 4-button joystick mode).
  * All maths is 16.16 fixed point, so it runs without an FPU (386, 486SX, ao486).
+ * Movement uses the real time per frame, so the game keeps its speed when the frame rate drops.
  * "DEMO.EXE -T" runs a scripted self-test through both scenes and saves
  * SHOT1.RAW (world, looking up) and SHOT2.RAW (pad test), each palette + screen. */
 #include <stdio.h>
+#include <bios.h>
 #include "gfc.h"
 
-#define DEMO_VERSION "v0.4"       /* raise with every change to the demo or the library */
+#define DEMO_VERSION "v0.5"       /* raise with every change to the demo or the library */
 
 #define TILE     16
 #define MAP_Y    8                /* top 8 pixels hold the status line */
 #define VIEW_H   (GFC_H - MAP_Y)
-#define FRAME_DT GFC_FX(1.0 / 70)
 
 enum { SCENE_WORLD, SCENE_PADTEST, SCENE_COUNT, SCENE_QUIT = -1, SCENE_STAY = -2 };
 
@@ -165,17 +166,29 @@ static int run_world(GfcImage *sheet, const int *sfx)
     int cam_x_max = level.layer.width - GFC_W, cam_y_max = level.layer.height - VIEW_H;
     GfcFixed cam_x = 0, cam_y = GFC_FX_FROM_INT(cam_y_max);
 
+    unsigned long last_ms = gfc_ms();
+
     for (int frame = 0; ; frame++) {
         gfc_wait_tick();
         gfc_input_update();
         next = selftest && frame == 110 ? SCENE_PADTEST : scene_request(SCENE_WORLD);
         if (next != SCENE_STAY) break;
 
+        /* time since the last frame: 14 ms at 70 fps, 28 ms at 35 fps; capped so a stall
+         * (loading, a slow frame) cannot make the hero jump through walls */
+        unsigned long now_ms = gfc_ms();
+        int ms = (int)(now_ms - last_ms);
+        last_ms = now_ms;
+        if (ms < 1) ms = 1;
+        if (ms > 50) ms = 50;
+        if (selftest) ms = 14;                              /* self-test: same steps on every machine */
+        GfcFixed dt = (GfcFixed)ms * 65536 / 1000;
+
         /* running (self-test: run right for 70 frames) */
         int dir = (gfc_key_down(KEY_RIGHT) || gfc_button_down(BTN_RIGHT) || (selftest && frame < 70))
                 - (gfc_key_down(KEY_LEFT) || gfc_button_down(BTN_LEFT));
         if (dir) facing = dir;
-        GfcFixed nx = x + dir * gfc_fx_mul(SPEED, FRAME_DT);
+        GfcFixed nx = x + dir * gfc_fx_mul(SPEED, dt);
         if (!hits_wall(&level, nx, y)) x = nx;
 
         /* jumping: a press is remembered for a few frames, and works shortly after leaving an edge */
@@ -188,8 +201,8 @@ static int run_world(GfcImage *sheet, const int *sfx)
         }
 
         /* gravity and vertical movement */
-        vy += gfc_fx_mul(GRAVITY, FRAME_DT);
-        GfcFixed ny = y + gfc_fx_mul(vy, FRAME_DT);
+        vy += gfc_fx_mul(GRAVITY, dt);
+        GfcFixed ny = y + gfc_fx_mul(vy, dt);
         if (hits_wall(&level, x, ny)) {
             if (vy > 0) {
                 if (!on_ground && vy > GFC_FX(200)) {          /* hard landing: dust and a thump */
@@ -240,8 +253,9 @@ static int run_world(GfcImage *sheet, const int *sfx)
         ty += look * 64;                                    /* look from where the camera would rest */
         if (ty < 0) ty = 0;
         if (ty > cam_y_max) ty = cam_y_max;
-        cam_x += (GFC_FX_FROM_INT(tx) - cam_x) / 8;
-        cam_y += (GFC_FX_FROM_INT(ty) - cam_y) / 8;
+        GfcFixed follow = ms >= 114 ? GFC_FX_ONE : (GfcFixed)ms * 65536 / 114;   /* 1/8 per 1/70 s */
+        cam_x += gfc_fx_mul(GFC_FX_FROM_INT(tx) - cam_x, follow);
+        cam_y += gfc_fx_mul(GFC_FX_FROM_INT(ty) - cam_y, follow);
         int cx = GFC_FX_TO_INT(cam_x), cy = GFC_FX_TO_INT(cam_y), up = cam_y_max - cy;
 
         /* fountains, only while on screen */
@@ -249,7 +263,8 @@ static int run_world(GfcImage *sheet, const int *sfx)
             int fxp = FOUNTAINS[i][0] - cx, fyp = FOUNTAINS[i][1] - cy;
             if (fxp > -16 && fxp < GFC_W + 16 && fyp > -40 && fyp < VIEW_H + 16)
                 gfc_particles_emit(&fx, GFC_FX_FROM_INT(FOUNTAINS[i][0]), GFC_FX_FROM_INT(FOUNTAINS[i][1]), 0,
-                                   GFC_FX(-150), GFC_FX(0.35), 2, GFC_FX(1.1), GFC_FX(260), SPARK_HOT, SPARK_COLD);
+                                   GFC_FX(-150), GFC_FX(0.35), (ms + 3) / 7, GFC_FX(1.1), GFC_FX(260),
+                                   SPARK_HOT, SPARK_COLD);                  /* 2 per 1/70 s */
         }
 
         /* positions on screen: level and hero with the camera, backgrounds at 1/2 and 1/4,
@@ -263,8 +278,8 @@ static int run_world(GfcImage *sheet, const int *sfx)
         hero.layer.x = GFC_FX_TO_INT(x) - cx;
         hero.layer.y = GFC_FX_TO_INT(y) + MAP_Y - cy;
 
-        gfc_layers_tick(&layers, 1000 / 70);
-        gfc_particles_update(&fx, FRAME_DT);
+        gfc_layers_tick(&layers, ms);
+        gfc_particles_update(&fx, dt);
 
         /* draw */
         draw_sky(up / 8, far.layer.y + 4 * TILE);              /* far rows 4-5 are solid */
@@ -358,6 +373,7 @@ int main(int argc, char **argv)
     selftest = argc > 1 && (argv[1][0] == '-' || argv[1][0] == '/');
 
     if (gfc_init() != GFC_OK) { puts("GFC.VGA: init failed"); return 1; }
+    long bios_start = biostime(0, 0);                       /* self-test: timer check against the BIOS clock */
 
     GfcImage *sheet = gfc_pcx_load("DATA/WORLD.PCX");
     if (!sheet) gfc_error("Cannot load DATA/WORLD.PCX");
@@ -379,5 +395,7 @@ int main(int argc, char **argv)
     gfc_image_free(sheet);
     gfc_shutdown();
     printf("GFC.VGA demo " DEMO_VERSION ": quit with Esc (last key scancode %02X).\n", gfc_key_last());
+    if (selftest)
+        printf("timer check: gfc_ms %lu ms, BIOS clock %ld ms\n", gfc_ms(), (biostime(0, 0) - bios_start) * 10000 / 182);
     return 0;
 }

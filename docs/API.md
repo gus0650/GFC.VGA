@@ -306,7 +306,17 @@ unsigned long gfc_ms(void);               /* milliseconds since gfc_init() */
 void          gfc_wait_tick(void);        /* sleeps until the next 70 Hz tick */
 ```
 
-Timing uses DJGPP's `uclock()`, which reads the PIT; the DOS clock keeps running normally.
+`gfc_init()` sets the PIT to 140 Hz and installs its own timer interrupt, which counts these ticks; `gfc_shutdown()` restores the normal 18.2 Hz. The handler also advances the BIOS tick count at the normal rate, so the DOS clock stays correct. (DJGPP's `uclock()` is not used: it miscounted on the MiSTer ao486.)
+
+Games should move things by the time that passed, not by a fixed step per frame, so they keep their speed when the frame rate drops:
+
+```c
+unsigned long now = gfc_ms();
+int ms = (int)(now - last); last = now;
+if (ms > 50) ms = 50;                       /* cap after a stall */
+GfcFixed dt = (GfcFixed)ms * 65536 / 1000;  /* seconds, 16.16 */
+x += gfc_fx_mul(speed, dt);
+```
 
 ## Sound (Sound Blaster)
 
