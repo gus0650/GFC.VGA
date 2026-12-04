@@ -18,6 +18,8 @@
 #include <stdio.h>
 #include "gfc.h"
 
+#define DEMO_VERSION "v0.1"       /* raise with every change to the demo or the library */
+
 #define TILE   16
 #define MAP_Y  8               /* top 8 pixels hold the status line */
 #define FRAME_DT GFC_FX(1.0 / 70)
@@ -172,6 +174,7 @@ static int run_platformer(GfcImage *sheet)
         gfc_print(24, MAP_Y + 20, 14, "Arrows/pad move, Space/1 jump");
         gfc_print(24, MAP_Y + 30, 14, "Ctrl/X/2 sparks, Esc quits");
         gfc_print(24, MAP_Y + 40, 14, "Tab/pad 3: next demo");
+        gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
         gfc_present();
 
         if (frame == 0) gfc_pal_fade(sheet->palette, 20);
@@ -242,6 +245,7 @@ static int run_parallax(GfcImage *sheet)
         gfc_layers_draw(&layers);
         gfc_printf(2, 0, 15, "2/2 Parallax  camera %3d/%d  Tab: next",
                    GFC_FX_TO_INT(cam), GFC_FX_TO_INT(cam_max));
+        gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
         gfc_present();
 
         if (frame == 0) gfc_pal_fade(sheet->palette, 20);
@@ -276,6 +280,6 @@ int main(int argc, char **argv)
     gfc_image_free(parallax);
     gfc_image_free(platformer);
     gfc_shutdown();
-    puts("GFC.VGA demo finished.");
+    puts("GFC.VGA demo " DEMO_VERSION " finished.");
     return 0;
 }
