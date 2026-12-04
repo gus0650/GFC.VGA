@@ -211,16 +211,30 @@ unsigned char gfc_tiled_get_cell(const GfcTiledLayer *m, int cx, int cy)
     return m->cells[cy * m->cols + cx];
 }
 
+/* floor division and modulo that also work for negative numbers */
+static int fdiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+static int fmod_i(int a, int b) { int r = a % b; return r < 0 ? r + b : r; }
+
+/* Draws only the tiles that touch the screen; wraps and masks if the layer asks for it. */
 void gfc_tiled_draw(GfcTiledLayer *m)
 {
     if (!m->layer.visible) return;
     int per_row = m->sheet->width / m->tw;
-    for (int cy = 0; cy < m->rows; cy++)
-        for (int cx = 0; cx < m->cols; cx++) {
+    int ox = m->layer.x, oy = m->layer.y;
+    int c0 = fdiv(-ox, m->tw), c1 = fdiv(GFC_W - 1 - ox, m->tw);
+    int r0 = fdiv(-oy, m->th), r1 = fdiv(GFC_H - 1 - oy, m->th);
+    if (!m->wrap_x) { if (c0 < 0) c0 = 0; if (c1 >= m->cols) c1 = m->cols - 1; }
+    if (!m->wrap_y) { if (r0 < 0) r0 = 0; if (r1 >= m->rows) r1 = m->rows - 1; }
+
+    for (int r = r0; r <= r1; r++) {
+        int cy = m->wrap_y ? fmod_i(r, m->rows) : r;
+        for (int c = c0; c <= c1; c++) {
+            int cx = m->wrap_x ? fmod_i(c, m->cols) : c;
             int t = m->cells[cy * m->cols + cx];
             gfc_blit_part(m->sheet, (t % per_row) * m->tw, (t / per_row) * m->th, m->tw, m->th,
-                          m->layer.x + cx * m->tw, m->layer.y + cy * m->th, 0);
+                          ox + c * m->tw, oy + r * m->th, m->masked);
         }
+    }
 }
 
 int gfc_tiled_load(GfcTiledLayer *m, const char *filename)

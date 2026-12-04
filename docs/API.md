@@ -142,6 +142,8 @@ typedef struct {
     int tw, th;                      /* tile size in pixels */
     unsigned char *cells;            /* cols * rows bytes, row by row */
     const GfcImage *sheet;           /* tiles left to right, then down */
+    int masked;                      /* 1: colour 0 in tiles is transparent */
+    int wrap_x, wrap_y;              /* 1: the map repeats endlessly in that direction */
 } GfcTiledLayer;
 
 int           gfc_tiled_init(GfcTiledLayer *m, int x, int y, int cols, int rows,
@@ -153,6 +155,23 @@ void          gfc_tiled_draw(GfcTiledLayer *m);                       /* clipped
 ```
 
 Cells outside the map read as `0` and writes outside the map are ignored.
+
+`gfc_tiled_draw()` draws only the tiles that touch the screen, so a map can be much wider or taller than 320 × 200. To scroll, move `layer.x` / `layer.y` (negative values move the map left / up).
+
+### Parallax
+
+Use one tilemap per depth and move each by a fraction of the camera position. Set `masked = 1` on every layer in front of another, so colour 0 lets the layers behind show through, and `wrap_x = 1` on background layers that should repeat endlessly:
+
+```c
+far.masked = near.masked = level.masked = 1;
+far.wrap_x = near.wrap_x = 1;
+...
+level.layer.x = -cam;           /* full speed */
+near.layer.x  = -cam / 2;       /* half speed */
+far.layer.x   = -cam / 4;       /* quarter speed */
+```
+
+Mode 13h has no hardware scrolling, so every layer is redrawn each frame. Two or three full-screen layers should keep 70 fps on a 486 and may drop frames on a slow 386 (not measured on real hardware yet).
 
 ## Level files
 

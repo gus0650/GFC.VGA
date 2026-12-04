@@ -90,6 +90,8 @@ typedef struct {
     int tw, th;
     unsigned char *cells;
     const GfcImage *sheet;
+    int masked;                      /* 1: colour 0 in tiles is transparent */
+    int wrap_x, wrap_y;              /* 1: the map repeats endlessly in that direction */
 } GfcTiledLayer;
 
 int           gfc_tiled_init(GfcTiledLayer *m, int x, int y, int cols, int rows,
