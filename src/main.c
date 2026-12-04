@@ -14,6 +14,7 @@
 #include <go32.h>
 #include <sys/nearptr.h>
 #include <sys/movedata.h>
+#include "pcx.h"
 
 #define W 320
 #define H 200
@@ -164,6 +165,29 @@ int main(int argc, char **argv) {
     vga = (unsigned char *)(0xA0000 + __djgpp_conventional_base);
     set_mode(0x13);
     load_font();
+
+    /* PCX viewer: if IMAGE.PCX exists, show it with its own palette */
+    unsigned char pcx_pal[768];
+    if (pcx_load("IMAGE.PCX", back, W, H, pcx_pal) == 0) {
+        wait_vsync();
+        outportb(0x3C8, 0);
+        for (int i = 0; i < 768; i++) outportb(0x3C9, pcx_pal[i]);
+        memcpy(vga, back, sizeof back);
+        if (selftest) {
+            for (int i = 0; i < 35; i++) wait_vsync();
+            unsigned char dac[768];               /* read back what the DAC holds */
+            outportb(0x3C7, 0);
+            for (int i = 0; i < 768; i++) dac[i] = inportb(0x3C9);
+            FILE *f = fopen("SHOT.RAW", "wb");
+            if (f) { fwrite(dac, 1, 768, f); fwrite(vga, 1, W * H, f); fclose(f); }
+        } else {
+            while (getch() != 27) ;
+        }
+        set_mode(0x03);
+        __djgpp_nearptr_disable();
+        puts("PCX shown.");
+        return 0;
+    }
 
     char l1[40], l2[40];
     if (sb_ok) snprintf(l1, sizeof l1, "SB OK A%X I%d D%d", sb_base, sb_irq, sb_dma);

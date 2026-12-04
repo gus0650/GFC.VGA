@@ -1,0 +1,301 @@
+# GFC.VGA API reference
+
+Version 0.1 (proposal). Everything is declared in `gfc.h`.
+
+## Conventions
+
+- All functions start with `gfc_`, all types with `Gfc`, all constants with `GFC_`, `KEY_` or `BTN_`.
+- Coordinates and sizes are in screen pixels (`int`). The screen is `GFC_W` × `GFC_H` = 320 × 200.
+- Colours are palette indices 0–255. Palette entries are 6-bit VGA values (0–63) as R, G, B.
+- Functions that can fail return `0` on success and a negative `GFC_ERR_*` code on failure. Functions that return a pointer return `NULL` on failure.
+- `*_init()` functions fill a struct the game owns. Functions that allocate memory (`gfc_pcx_load`, `gfc_tiled_init`, `gfc_particles_init`, `gfc_snd_load`) have a matching `*_free()`.
+- Colour index 0 is transparent in masked drawing.
+- The library is single-threaded. Interrupt handlers (keyboard, timer, Sound Blaster) are installed by `gfc_init()` and removed by `gfc_shutdown()`.
+
+| GFC.XNA | GFC.VGA |
+| --- | --- |
+| `Layer` | `GfcLayer` |
+| `Sprite` | `GfcSprite` |
+| `TiledLayer` | `GfcTiledLayer` |
+| `LayerManager` | `GfcLayerManager` |
+| `ParticleSystem` | `GfcParticles` |
+| `CollisionTool` | `gfc_collide()`, `gfc_tile_solid()` |
+| `Input` | `gfc_input_update()`, `gfc_key_*()`, `gfc_button_*()` |
+
+## Constants and error codes
+
+```c
+#define GFC_W 320
+#define GFC_H 200
+
+#define GFC_OK          0
+#define GFC_ERR_FILE   -1   /* file not found or not readable */
+#define GFC_ERR_FORMAT -2   /* file has the wrong format */
+#define GFC_ERR_MEMORY -3   /* out of memory */
+#define GFC_ERR_FULL   -4   /* no free slot (layers, sounds) */
+#define GFC_ERR_NODEV  -5   /* device not present (Sound Blaster, gameport) */
+```
+
+---
+
+## System
+
+```c
+int  gfc_init(void);
+void gfc_shutdown(void);
+void gfc_error(const char *fmt, ...);
+int  gfc_has(int device);          /* GFC_DEV_SB, GFC_DEV_OPL, GFC_DEV_JOY */
+```
+
+- `gfc_init()` switches to Mode 13h, loads the 8×8 font, installs the keyboard and timer handlers, and detects the Sound Blaster (from `BLASTER`), the OPL chip and the gameport. Missing sound or controller hardware is not an error; check with `gfc_has()`. Returns `GFC_OK` or a negative code if graphics or memory setup fails.
+- `gfc_shutdown()` stops sound, removes all handlers and returns to text mode. Safe to call more than once.
+- `gfc_error()` calls `gfc_shutdown()`, prints the message in text mode and exits with code 1.
+
+## Video
+
+```c
+unsigned char *gfc_screen(void);     /* back buffer, GFC_W * GFC_H bytes */
+void gfc_clear(unsigned char colour);
+void gfc_vsync(void);
+void gfc_present(void);              /* wait for vsync, copy back buffer to VGA memory */
+void gfc_pixel(int x, int y, unsigned char colour);
+void gfc_rect(int x, int y, int w, int h, unsigned char colour);   /* filled, clipped */
+```
+
+All drawing goes to the back buffer. Nothing appears until `gfc_present()`. Double buffering stays with the game: it decides when to clear, draw and present.
+
+## Palette
+
+```c
+void gfc_pal_set(const unsigned char pal[768]);
+void gfc_pal_get(unsigned char pal[768]);
+void gfc_pal_set_colour(int index, int r, int g, int b);
+void gfc_pal_fade(const unsigned char target[768], int frames);   /* blocks for 'frames' vsyncs */
+```
+
+## Images (PCX)
+
+```c
+typedef struct {
+    int width, height;
+    unsigned char *pixels;           /* width * height bytes */
+    unsigned char palette[768];      /* 6-bit VGA values */
+} GfcImage;
+
+GfcImage *gfc_pcx_load(const char *path);
+void      gfc_image_free(GfcImage *img);
+void      gfc_blit(const GfcImage *img, int x, int y);                 /* opaque, clipped */
+void      gfc_blit_masked(const GfcImage *img, int x, int y);          /* colour 0 transparent */
+void      gfc_blit_part(const GfcImage *img, int sx, int sy, int w, int h,
+                        int x, int y, int masked);                     /* part of a sheet */
+```
+
+`gfc_pcx_load()` reads 8-bit, 1-plane, RLE PCX files with a 256-colour palette at the end (marker `0x0C`). The palette is converted from 8-bit to 6-bit. Returns `NULL` if the file is missing or not in that format.
+
+## Layer
+
+The base of sprites and tilemaps, like `Layer` in GFC.XNA.
+
+```c
+typedef struct GfcLayer {
+    int x, y;
+    int width, height;
+    int z;                           /* lower z is drawn first */
+    int visible;
+    void (*draw)(struct GfcLayer *);  /* set by gfc_sprite_init / gfc_tiled_init */
+    void (*tick)(struct GfcLayer *, int ms);
+} GfcLayer;
+
+void gfc_layer_move(GfcLayer *l, int dx, int dy);
+int  gfc_layer_in_bounds(const GfcLayer *l);   /* 1 if fully on screen */
+```
+
+## Sprites
+
+```c
+typedef struct {
+    GfcLayer layer;                  /* first member: a GfcSprite* can be used as a GfcLayer* */
+    const GfcImage *sheet;           /* frames of width x height, left to right, then down */
+    int frame;
+    /* animation state (read-only for the game) */
+    const unsigned char *anim;
+    int anim_len, anim_pos, anim_ms, anim_timer, anim_loop;
+} GfcSprite;
+
+void gfc_sprite_init(GfcSprite *s, int x, int y, int w, int h, const GfcImage *sheet);
+void gfc_sprite_next_frame(GfcSprite *s);
+void gfc_sprite_to_frame(GfcSprite *s, int frame);
+void gfc_sprite_play_anim(GfcSprite *s, const unsigned char *frames, int count,
+                          int ms_per_frame, int loop);
+void gfc_sprite_stop_anim(GfcSprite *s);
+int  gfc_sprite_anim_playing(const GfcSprite *s);
+void gfc_sprite_tick(GfcSprite *s, int ms);    /* advances the animation */
+void gfc_sprite_draw(GfcSprite *s);            /* masked and clipped */
+```
+
+## Tilemaps
+
+```c
+typedef struct {
+    GfcLayer layer;
+    int cols, rows;
+    int tw, th;                      /* tile size in pixels */
+    unsigned char *cells;            /* cols * rows bytes, row by row */
+    const GfcImage *sheet;           /* tiles left to right, then down */
+} GfcTiledLayer;
+
+int           gfc_tiled_init(GfcTiledLayer *m, int x, int y, int cols, int rows,
+                             const GfcImage *sheet, int tw, int th);   /* allocates cells */
+void          gfc_tiled_free(GfcTiledLayer *m);
+void          gfc_tiled_set_cell(GfcTiledLayer *m, int cx, int cy, unsigned char tile);
+unsigned char gfc_tiled_get_cell(const GfcTiledLayer *m, int cx, int cy);
+void          gfc_tiled_draw(GfcTiledLayer *m);                       /* clipped to the screen */
+```
+
+Cells outside the map read as `0` and writes outside the map are ignored.
+
+## Level files
+
+```c
+int gfc_tiled_load(GfcTiledLayer *m, const char *filename);
+```
+
+Reads exactly `cols * rows` bytes into `m->cells`, the same as `TiledLayer.Load()` in GFC.XNA.
+The file has no header: one byte per cell, row by row, width and height come from `gfc_tiled_init()`.
+Returns `GFC_ERR_FILE` if the file is missing and `GFC_ERR_FORMAT` if it is shorter than `cols * rows`.
+
+## Collision
+
+```c
+int gfc_collide(const GfcLayer *a, const GfcLayer *b);                  /* bounding boxes overlap */
+int gfc_tile_solid(const GfcTiledLayer *m, int px, int py, int solid);  /* tile at pixel > solid */
+```
+
+`gfc_tile_solid()` uses the same rule as GFC.XNA: tiles with a number above `solid` are walls. Pixels outside the map count as solid.
+
+## Layer manager
+
+```c
+#define GFC_MAX_LAYERS 64
+
+typedef struct {
+    GfcLayer *layers[GFC_MAX_LAYERS];
+    int count;
+} GfcLayerManager;
+
+void gfc_layers_init(GfcLayerManager *lm);
+int  gfc_layers_add(GfcLayerManager *lm, GfcLayer *l);     /* GFC_ERR_FULL when full */
+void gfc_layers_remove(GfcLayerManager *lm, GfcLayer *l);
+void gfc_layers_tick(GfcLayerManager *lm, int ms);         /* calls each layer's tick */
+void gfc_layers_draw(GfcLayerManager *lm);                 /* visible layers, sorted by z */
+```
+
+## Particle system
+
+Pixel particles with velocity, gravity and drag that bounce off solid tiles and fade from a hot to a cold colour, like `ParticleSystem` in GFC.XNA.
+
+```c
+typedef struct {
+    const GfcTiledLayer *map;
+    int solid, max, next;
+    struct GfcParticle *slots;      /* private: max particles */
+} GfcParticles;
+
+int  gfc_particles_init(GfcParticles *p, const GfcTiledLayer *map, int solid, int max);
+void gfc_particles_free(GfcParticles *p);
+void gfc_particles_emit(GfcParticles *p, float x, float y, float vx, float vy,
+                        float spread, int count, float life, float gravity,
+                        unsigned char hot, unsigned char cold);
+void gfc_particles_update(GfcParticles *p, float seconds);
+void gfc_particles_draw(GfcParticles *p);
+void gfc_particles_clear(GfcParticles *p);
+```
+
+- `map` may be `NULL` for particles that do not collide.
+- `emit` starts `count` particles at `x, y`, moving with `vx, vy` (pixels per second) turned by a random angle of up to ±`spread` radians, at 50–100 % of that speed. Each lives about `life` seconds (60–100 %).
+- When all slots are used, the oldest particle is reused.
+- Colour fade: a particle walks the palette from index `hot` to index `cold` over its life, so the game keeps a colour ramp between those two indices in its palette (for example 240–255).
+
+## Input
+
+Keyboard through the library's own int 9 handler; game controller through the PC gameport (port 201h), read once per `gfc_input_update()`.
+
+```c
+void gfc_input_update(void);              /* call once per frame, before reading input */
+
+int  gfc_key_down(int key);               /* held now */
+int  gfc_key_pressed(int key);            /* went down since the last update (WasPressedThisFrame) */
+int  gfc_key_released(int key);
+
+int  gfc_button_down(int button);
+int  gfc_button_pressed(int button);
+int  gfc_button_released(int button);
+
+int  gfc_joy_present(void);
+void gfc_joy_calibrate(void);             /* takes the current stick position as centre */
+```
+
+Keys are PC scancodes: `KEY_ESC`, `KEY_ENTER`, `KEY_SPACE`, `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`, `KEY_A` … `KEY_Z`, `KEY_0` … `KEY_9`, `KEY_F1` … `KEY_F10`, `KEY_LCTRL`, `KEY_LALT`, `KEY_LSHIFT`.
+
+Buttons: `BTN_UP`, `BTN_DOWN`, `BTN_LEFT`, `BTN_RIGHT` (stick 1 read as a D-pad), `BTN_A`, `BTN_B` (stick 1 buttons), `BTN_X`, `BTN_Y` (stick 2 buttons on 4-button pads).
+
+## Text
+
+```c
+void gfc_print(int x, int y, unsigned char colour, const char *text);
+void gfc_printf(int x, int y, unsigned char colour, const char *fmt, ...);
+int  gfc_text_width(const char *text);    /* 8 pixels per character */
+```
+
+Uses the 8×8 font from the VGA BIOS, all 256 characters. Text is drawn with a transparent background and clipped.
+
+## Timer
+
+```c
+unsigned long gfc_ticks(void);            /* 70 Hz ticks since gfc_init() */
+unsigned long gfc_ms(void);               /* milliseconds since gfc_init() */
+void          gfc_wait_tick(void);        /* sleeps until the next 70 Hz tick */
+```
+
+The PIT is reprogrammed to 70 Hz; the original 18.2 Hz BIOS tick keeps running underneath, so the DOS clock stays correct.
+
+## Sound (Sound Blaster)
+
+```c
+int  gfc_snd_load(const char *path);      /* WAV, 8-bit mono; returns a sound id or an error */
+void gfc_snd_free(int sound);
+int  gfc_snd_play(int sound);             /* returns a voice number, or an error */
+int  gfc_snd_play_ex(int sound, int volume, int loop);   /* volume 0-64 */
+void gfc_snd_stop(int voice);
+void gfc_snd_stop_all(void);
+```
+
+Output is 8-bit mono at 22,050 Hz through auto-init DMA, with up to 8 voices mixed in software. Without a Sound Blaster every call succeeds and plays nothing.
+
+## Music (OPL FM)
+
+```c
+void gfc_fm_note(int channel, int note, int instrument, int on);   /* channel 0-8, MIDI note */
+int  gfc_music_play(const char *path, int loop);                    /* format still open */
+void gfc_music_stop(void);
+void gfc_music_volume(int volume);                                  /* 0-64 */
+```
+
+## Files
+
+```c
+long gfc_load(const char *path, void *buffer, long max_size);   /* returns bytes read or an error */
+long gfc_file_size(const char *path);
+int  gfc_save(const char *path, const void *data, long size);
+```
+
+Paths are relative to the game's folder, for example `DATA/LEVEL1.BIN`.
+
+---
+
+## Open points
+
+- Music file format (own, IMF or RAD).
+- Whether level files get an optional header with cols and rows.
+- Whether `LayerPath` / `FollowPath` from GFC.XNA is needed.
+- Naming: `gfc_tiled_*` as above, or closer to the C# names.
