@@ -177,7 +177,7 @@ void          gfc_tiled_draw(GfcTiledLayer *m);                       /* clipped
 
 Cells outside the map read as `0` and writes outside the map are ignored.
 
-`gfc_tiled_draw()` draws only the tiles that touch the screen, so a map can be much wider or taller than 320 × 200. To scroll, move `layer.x` / `layer.y` (negative values move the map left / up).
+`gfc_tiled_draw()` draws only the tiles that touch the screen. On a masked layer it sorts the sheet's tiles once into empty, solid and mixed: empty tiles are skipped, solid ones copied whole, and only mixed ones checked pixel by pixel. It also means a map can be much wider or taller than 320 × 200. To scroll, move `layer.x` / `layer.y` (negative values move the map left / up).
 
 ### Parallax
 

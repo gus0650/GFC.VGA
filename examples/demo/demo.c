@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include "gfc.h"
 
-#define DEMO_VERSION "v0.2"       /* raise with every change to the demo or the library */
+#define DEMO_VERSION "v0.3"       /* raise with every change to the demo or the library */
 
 #define TILE   16
 #define MAP_Y  8               /* top 8 pixels hold the status line */
@@ -29,6 +29,17 @@
 enum { SCENE_PLATFORMER, SCENE_PARALLAX, SCENE_PADTEST, SCENE_COUNT, SCENE_QUIT = -1, SCENE_STAY = -2 };
 
 static int selftest;
+
+/* Frames per second, measured over the last second. Call once per frame. */
+static int fps_update(void)
+{
+    static unsigned long start;
+    static int frames, fps;
+    unsigned long now = gfc_ms();
+    frames++;
+    if (now - start >= 1000) { fps = frames * 1000 / (int)(now - start); frames = 0; start = now; }
+    return fps;
+}
 
 /* ----------------------------------------------------------------- common */
 
@@ -183,8 +194,8 @@ static int run_platformer(GfcImage *sheet)
         gfc_rect(0, 0, GFC_W, MAP_Y, 0);
         gfc_layers_draw(&layers);
         gfc_particles_draw(&fx);
-        gfc_printf(2, 0, 15, "1/3 Platformer  particles %3d  pad %s",
-                   gfc_particles_alive(&fx), gfc_joy_present() ? "yes" : "no");
+        gfc_printf(2, 0, 15, "1/3 Platformer  parts %3d  fps %2d  pad %c",
+                   gfc_particles_alive(&fx), fps_update(), gfc_joy_present() ? 'Y' : 'N');
         gfc_print(24, MAP_Y + 20, 14, "Arrows/pad move, Space/1 jump");
         gfc_print(24, MAP_Y + 30, 14, "Ctrl/X/2 sparks, Esc quits");
         gfc_print(24, MAP_Y + 40, 14, "Tab/pad 3: next scene");
@@ -257,8 +268,7 @@ static int run_parallax(GfcImage *sheet)
         gfc_rect(0, 0, GFC_W, MAP_Y, 0);
         draw_sky();
         gfc_layers_draw(&layers);
-        gfc_printf(2, 0, 15, "2/3 Parallax  camera %3d/%d  pad 3:next",
-                   GFC_FX_TO_INT(cam), GFC_FX_TO_INT(cam_max));
+        gfc_printf(2, 0, 15, "2/3 Parallax  fps %2d   pad 3: next", fps_update());
         gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
         gfc_present();
 

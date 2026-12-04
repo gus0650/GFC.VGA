@@ -79,7 +79,21 @@ void gfc_blit_part(const GfcImage *img, int sx, int sy, int w, int h, int x, int
         if (!masked) {
             memcpy(dst, src, w);
         } else {
-            for (int i = 0; i < w; i++)
+            int i = 0;
+            for (; i + 4 <= w; i += 4) {     /* 4 pixels at a time: skip if all clear, copy if all set */
+                unsigned long v;
+                memcpy(&v, src + i, 4);
+                if (!v) continue;
+                if ((v & 0xFF) && (v & 0xFF00) && (v & 0xFF0000) && (v & 0xFF000000UL)) {
+                    memcpy(dst + i, &v, 4);
+                    continue;
+                }
+                if (src[i])     dst[i]     = src[i];
+                if (src[i + 1]) dst[i + 1] = src[i + 1];
+                if (src[i + 2]) dst[i + 2] = src[i + 2];
+                if (src[i + 3]) dst[i + 3] = src[i + 3];
+            }
+            for (; i < w; i++)
                 if (src[i]) dst[i] = src[i];
         }
     }
@@ -197,7 +211,9 @@ int gfc_tiled_init(GfcTiledLayer *m, int x, int y, int cols, int rows,
 void gfc_tiled_free(GfcTiledLayer *m)
 {
     free(m->cells);
+    free(m->tile_kind);
     m->cells = NULL;
+    m->tile_kind = NULL;
 }
 
 void gfc_tiled_set_cell(GfcTiledLayer *m, int cx, int cy, unsigned char t)
@@ -215,11 +231,35 @@ unsigned char gfc_tiled_get_cell(const GfcTiledLayer *m, int cx, int cy)
 static int fdiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 static int fmod_i(int a, int b) { int r = a % b; return r < 0 ? r + b : r; }
 
-/* Draws only the tiles that touch the screen; wraps and masks if the layer asks for it. */
+/* Sorts every tile of the sheet into empty (all colour 0), solid (no colour 0) or mixed,
+ * so masked drawing can skip empty tiles and copy solid ones whole. */
+#define TILE_EMPTY 0
+#define TILE_SOLID 1
+#define TILE_MIXED 2
+
+static void classify_tiles(GfcTiledLayer *m)
+{
+    int per_row = m->sheet->width / m->tw, n = per_row * (m->sheet->height / m->th);
+    m->tile_kind = malloc((size_t)(n > 0 ? n : 1));
+    if (!m->tile_kind) return;
+    for (int t = 0; t < n; t++) {
+        int set = 0;
+        for (int y = 0; y < m->th; y++) {
+            const unsigned char *p = m->sheet->pixels + ((t / per_row) * m->th + y) * m->sheet->width + (t % per_row) * m->tw;
+            for (int x = 0; x < m->tw; x++) set += p[x] != 0;
+        }
+        m->tile_kind[t] = set == 0 ? TILE_EMPTY : set == m->tw * m->th ? TILE_SOLID : TILE_MIXED;
+    }
+}
+
+/* Draws only the tiles that touch the screen; wraps and masks if the layer asks for it.
+ * Masked layers skip empty tiles and copy solid tiles without per-pixel checks. */
 void gfc_tiled_draw(GfcTiledLayer *m)
 {
     if (!m->layer.visible) return;
+    if (m->masked && !m->tile_kind) classify_tiles(m);
     int per_row = m->sheet->width / m->tw;
+    int ntiles = per_row * (m->sheet->height / m->th);
     int ox = m->layer.x, oy = m->layer.y;
     int c0 = fdiv(-ox, m->tw), c1 = fdiv(GFC_W - 1 - ox, m->tw);
     int r0 = fdiv(-oy, m->th), r1 = fdiv(GFC_H - 1 - oy, m->th);
@@ -231,8 +271,13 @@ void gfc_tiled_draw(GfcTiledLayer *m)
         for (int c = c0; c <= c1; c++) {
             int cx = m->wrap_x ? fmod_i(c, m->cols) : c;
             int t = m->cells[cy * m->cols + cx];
+            int masked = m->masked;
+            if (masked && m->tile_kind && t < ntiles) {
+                if (m->tile_kind[t] == TILE_EMPTY) continue;
+                masked = m->tile_kind[t] == TILE_MIXED;
+            }
             gfc_blit_part(m->sheet, (t % per_row) * m->tw, (t / per_row) * m->th, m->tw, m->th,
-                          ox + c * m->tw, oy + r * m->th, m->masked);
+                          ox + c * m->tw, oy + r * m->th, masked);
         }
     }
 }
