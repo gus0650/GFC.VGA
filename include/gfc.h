@@ -182,6 +182,21 @@ void gfc_joy_raw(int *x, int *y, int *cx, int *cy, int *port);   /* diagnostics:
 int  gfc_key_last(void);                                           /* diagnostics: last key-down scancode */
 void gfc_joy_calibrate(void);
 
+/* ---------- sound (Sound Blaster) ----------
+ * 8-bit mono, 11025 Hz, 8 voices mixed in software. Without a card every call succeeds silently. */
+int  gfc_snd_load(const char *path);            /* WAV, mono, 8 or 16 bit, any rate; returns a sound id */
+void gfc_snd_free(int sound);
+int  gfc_snd_play(int sound);                   /* returns a voice number */
+int  gfc_snd_play_ex(int sound, int volume, int loop);   /* volume 0-64 */
+void gfc_snd_stop(int voice);
+void gfc_snd_stop_all(void);
+
+/* ---------- music (OPL FM) ---------- */
+void gfc_fm_note(int channel, int note, int instrument, int on);   /* channel 0-8, MIDI note, instrument 0-3 */
+int  gfc_music_play(const char *path, int loop);                    /* GFM song file */
+void gfc_music_stop(void);
+void gfc_music_volume(int volume);                                  /* 0-64 */
+
 /* ---------- text ---------- */
 void gfc_print(int x, int y, unsigned char colour, const char *text);
 void gfc_printf(int x, int y, unsigned char colour, const char *fmt, ...);

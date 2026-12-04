@@ -251,7 +251,8 @@ void gfc_particles_draw(GfcParticles *p);
 void gfc_particles_clear(GfcParticles *p);
 ```
 
-- `map` may be `NULL` for particles that do not collide.
+- With a `map`, particle positions are **map coordinates** (0, 0 = the map's top left corner): they bounce off the map's solid tiles and scroll with it, because drawing adds the map's current `layer.x` / `layer.y`.
+- `map` may be `NULL` for particles that do not collide; their positions are then screen coordinates.
 - All values except `count`, `hot` and `cold` are 16.16 fixed point, for example `gfc_particles_emit(&p, x, y, 0, GFC_FX(-150), GFC_FX(0.35), 2, GFC_FX(1.1), GFC_FX(260), 240, 255)`.
 - `emit` starts `count` particles at `x, y`, moving with `vx, vy` (pixels per second) turned by a random angle of up to ±`spread` radians, at 50–100 % of that speed. Each lives about `life` seconds (60–100 %).
 - `update` advances all particles by `seconds`, for example `GFC_FX(1.0 / 70)` per frame.
@@ -305,29 +306,50 @@ unsigned long gfc_ms(void);               /* milliseconds since gfc_init() */
 void          gfc_wait_tick(void);        /* sleeps until the next 70 Hz tick */
 ```
 
-The PIT is reprogrammed to 70 Hz; the original 18.2 Hz BIOS tick keeps running underneath, so the DOS clock stays correct.
+Timing uses DJGPP's `uclock()`, which reads the PIT; the DOS clock keeps running normally.
 
 ## Sound (Sound Blaster)
 
 ```c
-int  gfc_snd_load(const char *path);      /* WAV, 8-bit mono; returns a sound id or an error */
+int  gfc_snd_load(const char *path);      /* WAV, mono, 8 or 16 bit, any rate; returns a sound id or an error */
 void gfc_snd_free(int sound);
-int  gfc_snd_play(int sound);             /* returns a voice number, or an error */
+int  gfc_snd_play(int sound);             /* returns a voice number */
 int  gfc_snd_play_ex(int sound, int volume, int loop);   /* volume 0-64 */
 void gfc_snd_stop(int voice);
 void gfc_snd_stop_all(void);
 ```
 
-Output is 8-bit mono at 22,050 Hz through auto-init DMA, with up to 8 voices mixed in software. Without a Sound Blaster every call succeeds and plays nothing.
+- Output is 8-bit mono at 11,025 Hz through auto-init DMA, with up to 8 voices mixed in software. WAV files at other rates are resampled while mixing.
+- The mixer runs in `gfc_present()`, once per frame: it keeps the DMA buffer filled about 60 ms ahead of what the card plays. A game that stops calling `gfc_present()` for longer than that hears a gap, never garbage.
+- When all 8 voices are busy, a new sound replaces the oldest one.
+- The card is found from the `BLASTER` variable (`A`, `I`, `D`; defaults A220 I5 D1). On a Sound Blaster 16 the IRQ and DMA channel are read from the card itself, so a wrong `I` in `BLASTER` does no harm (DOSBox uses IRQ 7, the MiSTer ao486 IRQ 5).
+- Without a Sound Blaster every call succeeds and plays nothing; `gfc_has(GFC_DEV_SB)` tells whether a card was found.
 
 ## Music (OPL FM)
 
 ```c
-void gfc_fm_note(int channel, int note, int instrument, int on);   /* channel 0-8, MIDI note */
-int  gfc_music_play(const char *path, int loop);                    /* format still open */
+void gfc_fm_note(int channel, int note, int instrument, int on);   /* channel 0-8, MIDI note number */
+int  gfc_music_play(const char *path, int loop);                    /* GFM song file */
 void gfc_music_stop(void);
 void gfc_music_volume(int volume);                                  /* 0-64 */
 ```
+
+- Built-in instruments: 0 organ, 1 bass, 2 lead, 3 bell.
+- The music player also runs in `gfc_present()` and is timed in milliseconds, so the tempo stays right when the frame rate drops.
+- `gfc_has(GFC_DEV_OPL)` tells whether an OPL2/OPL3 chip answered at port 388h.
+
+**GFM song format** (all numbers little endian):
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0 | 4 | `GFM1` |
+| 4 | 1 | channels, 1–9 |
+| 5 | 2 | milliseconds per step |
+| 7 | 2 | number of steps |
+| 9 | channels | instrument per channel (0–3) |
+| 9 + channels | steps × channels | one byte per channel and step: 0 = keep, 1–127 = note on (MIDI number), 128 = note off |
+
+`tools/make_world_assets.py` shows how to write one from Python.
 
 ## Files
 
@@ -337,7 +359,7 @@ long gfc_file_size(const char *path);
 int  gfc_save(const char *path, const void *data, long size);
 ```
 
-Paths are relative to the game's folder, for example `DATA/LEVEL1.BIN`.
+Paths are relative to the game's folder, for example `DATA/LEVEL.BIN`.
 
 ---
 

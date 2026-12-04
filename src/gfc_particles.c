@@ -1,7 +1,10 @@
 /* GFC.VGA - particle system, modelled on GFC.XNA's ParticleSystem.
  * Each particle is one pixel with position, velocity, gravity and drag, bounces off
  * solid tiles, and walks the palette from a hot to a cold colour index.
- * All maths is 16.16 fixed point, so no FPU is needed. */
+ * All maths is 16.16 fixed point, so no FPU is needed.
+ * With a map, positions are map coordinates (0,0 = the map's top left corner), so particles
+ * scroll with the map; drawing adds the map's current layer position. Without a map they
+ * are screen coordinates. */
 #include <stdlib.h>
 #include <string.h>
 #include "gfc.h"
@@ -98,7 +101,8 @@ void gfc_particles_emit(GfcParticles *p, GfcFixed x, GfcFixed y, GfcFixed vx, Gf
 
 static int solid_at(const GfcParticles *p, GfcFixed x, GfcFixed y)
 {
-    return p->map && gfc_tile_solid(p->map, GFC_FX_TO_INT(x), GFC_FX_TO_INT(y), p->solid);
+    return p->map && gfc_tile_solid(p->map, GFC_FX_TO_INT(x) + p->map->layer.x,
+                                     GFC_FX_TO_INT(y) + p->map->layer.y, p->solid);
 }
 
 void gfc_particles_update(GfcParticles *p, GfcFixed dt)
@@ -124,11 +128,12 @@ void gfc_particles_update(GfcParticles *p, GfcFixed dt)
 
 void gfc_particles_draw(GfcParticles *p)
 {
+    int ox = p->map ? p->map->layer.x : 0, oy = p->map ? p->map->layer.y : 0;
     for (int i = 0; i < p->max; i++) {
         struct GfcParticle *q = &p->slots[i];
         if (!q->alive) continue;
-        int c = q->hot + (int)((long long)(q->cold - q->hot) * q->age / q->life);
-        gfc_pixel(GFC_FX_TO_INT(q->x), GFC_FX_TO_INT(q->y), (unsigned char)c);
+        int c = q->hot + (q->cold - q->hot) * (int)(q->age >> 8) / (int)((q->life >> 8) | 1);   /* 32-bit maths */
+        gfc_pixel(GFC_FX_TO_INT(q->x) + ox, GFC_FX_TO_INT(q->y) + oy, (unsigned char)c);
     }
 }
 

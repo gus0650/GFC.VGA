@@ -10,6 +10,7 @@
 #include <sys/nearptr.h>
 #include <sys/movedata.h>
 #include "gfc.h"
+#include "gfc_internal.h"
 
 static unsigned char back[GFC_W * GFC_H];
 static unsigned char *vga;
@@ -193,6 +194,7 @@ int gfc_init(void)
     kb_install();
     t0 = uclock();                       /* also puts the PIT in mode 2, used by joy_read */
     gfc_joy_calibrate();
+    gfc_audio_init();
     next_tick = 0;
     memset(back, 0, sizeof back);
     started = 1;
@@ -202,6 +204,7 @@ int gfc_init(void)
 void gfc_shutdown(void)
 {
     if (!started) return;
+    gfc_audio_shutdown();
     kb_remove();
     set_mode(0x03);
     __djgpp_nearptr_disable();
@@ -222,7 +225,7 @@ void gfc_error(const char *fmt, ...)
 int gfc_has(int device)
 {
     if (device == GFC_DEV_JOY) return joy_ok;
-    return 0;                            /* sound not implemented yet */
+    return gfc_audio_has(device);
 }
 
 /* ======================= video ======================= */
@@ -240,6 +243,7 @@ void gfc_present(void)
 {
     gfc_vsync();
     memcpy(vga, back, sizeof back);
+    gfc_audio_update();                  /* keeps the sound mixer and the music going */
 }
 
 void gfc_pixel(int x, int y, unsigned char c)
@@ -291,12 +295,32 @@ void gfc_pal_fade(const unsigned char target[768], int frames)
 
 void gfc_print(int x, int y, unsigned char c, const char *s)
 {
-    for (; *s; s++, x += 8)
-        for (int row = 0; row < 8; row++) {
-            unsigned char bits = font8[(unsigned char)*s * 8 + row];
-            for (int col = 0; col < 8; col++)
-                if (bits & (0x80 >> col)) gfc_pixel(x + col, y + row, c);
+    for (; *s; s++, x += 8) {
+        if (x >= GFC_W || y >= GFC_H || y <= -8) break;
+        if (x <= -8 || *s == ' ') continue;
+        const unsigned char *glyph = font8 + (unsigned char)*s * 8;
+        if (x >= 0 && x <= GFC_W - 8 && y >= 0 && y <= GFC_H - 8) {
+            /* whole character on screen: write straight into the back buffer */
+            unsigned char *d = back + y * GFC_W + x;
+            for (int row = 0; row < 8; row++, d += GFC_W) {
+                unsigned bits = glyph[row];
+                if (!bits) continue;
+                if (bits & 0x80) d[0] = c;
+                if (bits & 0x40) d[1] = c;
+                if (bits & 0x20) d[2] = c;
+                if (bits & 0x10) d[3] = c;
+                if (bits & 0x08) d[4] = c;
+                if (bits & 0x04) d[5] = c;
+                if (bits & 0x02) d[6] = c;
+                if (bits & 0x01) d[7] = c;
+            }
+        } else {
+            /* partly off screen: clip each pixel */
+            for (int row = 0; row < 8; row++)
+                for (int col = 0; col < 8; col++)
+                    if (glyph[row] & (0x80 >> col)) gfc_pixel(x + col, y + row, c);
         }
+    }
 }
 
 void gfc_printf(int x, int y, unsigned char c, const char *fmt, ...)

@@ -1,34 +1,44 @@
-/* GFC.VGA demo: all examples in one program, switched with Tab.
+/* GFC.VGA demo: one scrolling world that shows the whole library.
  *
- * Scene 1, platformer: tilemap from a binary level file, animated sprite with
- *   jump physics, particle effects.
- * Scene 2, parallax: three tilemap layers scrolling at 1/4, 1/2 and full speed.
- * Scene 3, pad test: raw gameport values, buttons 1-4 and the last key scancode.
- *   The demo starts here, so the pad can be checked before anything else.
+ * Scene 1, world: a 60 x 24 tile level loaded from a binary file, scrolling in 4 directions
+ *   over two parallax layers (mountains at 1/4, hills at 1/2) and a sky gradient. An
+ *   animated hero runs and jumps; the camera follows him. Particles: sparks, landing dust
+ *   and spark fountains on some platforms. Sound Blaster effects and OPL music.
+ * Scene 2, pad test: raw gameport values, buttons 1-4 and the last key scancode.
  *
- *   Arrows / pad      move (platformer) / scroll (parallax)
- *   Space / Up / 1    jump
- *   Ctrl / X / 2      sparks
- *   Tab / pad 3       next scene
+ *   Stick / arrows    run, look around
+ *   Pad 1 / Space     jump
+ *   Pad 2 / Ctrl      sparks
+ *   Pad 3 / Tab       next scene
  *   Esc               quit (not in the pad test, which only shows it)
  *
  * Pad buttons are gameport buttons 1-4 (MiSTer ao486: use the 4-button joystick mode).
- *
  * All maths is 16.16 fixed point, so it runs without an FPU (386, 486SX, ao486).
- * "DEMO.EXE -T" runs a scripted self-test through all three scenes and saves
- * SHOT1.RAW, SHOT2.RAW and SHOT3.RAW (palette + screen). */
+ * "DEMO.EXE -T" runs a scripted self-test through both scenes and saves
+ * SHOT1.RAW (world, looking up) and SHOT2.RAW (pad test), each palette + screen. */
 #include <stdio.h>
 #include "gfc.h"
 
-#define DEMO_VERSION "v0.3"       /* raise with every change to the demo or the library */
+#define DEMO_VERSION "v0.4"       /* raise with every change to the demo or the library */
 
-#define TILE   16
-#define MAP_Y  8               /* top 8 pixels hold the status line */
+#define TILE     16
+#define MAP_Y    8                /* top 8 pixels hold the status line */
+#define VIEW_H   (GFC_H - MAP_Y)
 #define FRAME_DT GFC_FX(1.0 / 70)
 
-enum { SCENE_PLATFORMER, SCENE_PARALLAX, SCENE_PADTEST, SCENE_COUNT, SCENE_QUIT = -1, SCENE_STAY = -2 };
+enum { SCENE_WORLD, SCENE_PADTEST, SCENE_COUNT, SCENE_QUIT = -1, SCENE_STAY = -2 };
 
 static int selftest;
+
+/* ----------------------------------------------------------------- common */
+
+/* Scene change asked for this frame: Esc quits, Tab or pad button 3 go to the next scene. */
+static int scene_request(int current)
+{
+    if (gfc_key_pressed(KEY_ESC) && current != SCENE_PADTEST) return SCENE_QUIT;
+    if (gfc_key_pressed(KEY_TAB) || gfc_button_pressed(BTN_3)) return (current + 1) % SCENE_COUNT;
+    return SCENE_STAY;
+}
 
 /* Frames per second, measured over the last second. Call once per frame. */
 static int fps_update(void)
@@ -39,16 +49,6 @@ static int fps_update(void)
     frames++;
     if (now - start >= 1000) { fps = frames * 1000 / (int)(now - start); frames = 0; start = now; }
     return fps;
-}
-
-/* ----------------------------------------------------------------- common */
-
-/* Scene change asked for this frame: Esc quits, Tab or pad button 3 go to the next scene. */
-static int scene_request(int current)
-{
-    if (gfc_key_pressed(KEY_ESC) && current != SCENE_PADTEST) return SCENE_QUIT;
-    if (gfc_key_pressed(KEY_TAB) || gfc_button_pressed(BTN_3)) return (current + 1) % SCENE_COUNT;
-    return SCENE_STAY;
 }
 
 static void save_shot(const char *name)
@@ -62,107 +62,151 @@ static void save_shot(const char *name)
     fclose(f);
 }
 
-/* Fades to black, then shows the new scene's first frame and fades its palette in. */
 static void fade_out(void)
 {
     static const unsigned char black[768];
     gfc_pal_fade(black, 20);
 }
 
-/* ------------------------------------------------------- scene 1: platformer */
+/* ------------------------------------------------------------ scene 1: world */
 
-#define SOLID  7               /* tiles above 7 are walls */
-#define SPEED    GFC_FX(90)    /* pixels per second */
-#define JUMP     GFC_FX(230)
+#define SPEED    GFC_FX(90)       /* pixels per second */
+#define JUMP     GFC_FX(260)
 #define GRAVITY  GFC_FX(640)
-#define JUMP_BUFFER 8          /* frames a jump press is remembered before landing */
-#define COYOTE      6          /* frames a jump still works after walking off an edge */
+#define JUMP_BUFFER 8             /* frames a jump press is remembered before landing */
+#define COYOTE      6             /* frames a jump still works after walking off an edge */
 
-/* hero frames on the sheet: row 2 = frames 40..47 */
-static const unsigned char WALK_R[] = { 41, 40, 42, 40 };
-static const unsigned char WALK_L[] = { 44, 43, 45, 43 };
-#define STAND_R 40
-#define STAND_L 43
-#define JUMP_R  46
-#define JUMP_L  47
+/* WORLD.PCX: tiles 1-4 are the level's solid ground, hero frames start at 80 */
+#define SOLID    0                /* tiles above 0 are walls */
+#define HERO     80
+static const unsigned char WALK_R[] = { HERO + 1, HERO, HERO + 2, HERO };
+static const unsigned char WALK_L[] = { HERO + 4, HERO + 3, HERO + 5, HERO + 3 };
+#define STAND_R  HERO
+#define STAND_L  (HERO + 3)
+#define JUMP_R   (HERO + 6)
+#define JUMP_L   (HERO + 7)
 
+#define SKY_TOP    64             /* sky gradient: palette 64..95 */
 #define SPARK_HOT  240
 #define SPARK_COLD 255
 #define DUST_HOT   31
 #define DUST_COLD  30
 
+/* spark fountains on platforms, in level pixels */
+static const int FOUNTAINS[][2] = { { 53 * TILE + 8, 20 * TILE - 1 }, { 15 * TILE + 8, 17 * TILE - 1 },
+                                    { 43 * TILE + 8, 4 * TILE - 1 }, { 30 * TILE + 8, 11 * TILE - 1 } };
+
+/* Solid tile at level pixel (x, y)? Outside the level counts as solid. */
+static int solid_px(const GfcTiledLayer *map, int x, int y)
+{
+    if (x < 0 || y < 0 || x >= map->layer.width || y >= map->layer.height) return 1;
+    return map->cells[(y / map->th) * map->cols + x / map->tw] > SOLID;
+}
+
 /* Is any of the hero's box corners (inset by 2 px at the sides) inside a wall? */
 static int hits_wall(const GfcTiledLayer *map, GfcFixed x, GfcFixed y)
 {
     int l = GFC_FX_TO_INT(x) + 2, r = GFC_FX_TO_INT(x) + 13, t = GFC_FX_TO_INT(y), b = GFC_FX_TO_INT(y) + 15;
-    return gfc_tile_solid(map, l, t, SOLID) || gfc_tile_solid(map, r, t, SOLID) ||
-           gfc_tile_solid(map, l, b, SOLID) || gfc_tile_solid(map, r, b, SOLID);
+    return solid_px(map, l, t) || solid_px(map, r, t) || solid_px(map, l, b) || solid_px(map, r, b);
 }
 
-static int run_platformer(GfcImage *sheet)
+/* 32 bands of 6 pixels from palette 64 (top) to 95 (horizon), moved down by 'shift' pixels.
+ * Only down to 'bottom': below that the mountains' solid body hides the sky anyway. */
+static void draw_sky(int shift, int bottom)
 {
-    GfcTiledLayer map;
-    if (gfc_tiled_init(&map, 0, MAP_Y, 20, 12, sheet, TILE, TILE) != GFC_OK) gfc_error("Out of memory");
-    if (gfc_tiled_load(&map, "DATA/LEVEL1.BIN") != GFC_OK) gfc_error("Cannot load DATA/LEVEL1.BIN");
+    gfc_rect(0, MAP_Y, GFC_W, shift, SKY_TOP);
+    for (int i = 0; i < 32; i++) {
+        int y = MAP_Y + shift + i * 6;
+        if (y >= bottom) break;
+        gfc_rect(0, y, GFC_W, y + 6 > bottom ? bottom - y : 6, (unsigned char)(SKY_TOP + i));
+    }
+}
+
+static int run_world(GfcImage *sheet, const int *sfx)
+{
+    enum { SFX_JUMP, SFX_LAND, SFX_SPARK };
+
+    GfcTiledLayer far, near, level;
+    if (gfc_tiled_init(&far, 0, 0, 20, 6, sheet, TILE, TILE) != GFC_OK ||
+        gfc_tiled_init(&near, 0, 0, 20, 6, sheet, TILE, TILE) != GFC_OK ||
+        gfc_tiled_init(&level, 0, 0, 60, 24, sheet, TILE, TILE) != GFC_OK)
+        gfc_error("Out of memory");
+    if (gfc_tiled_load(&far, "DATA/FAR.BIN") != GFC_OK ||
+        gfc_tiled_load(&near, "DATA/NEAR.BIN") != GFC_OK ||
+        gfc_tiled_load(&level, "DATA/LEVEL.BIN") != GFC_OK)
+        gfc_error("Cannot load the level files in DATA");
+    far.masked = near.masked = level.masked = 1;
+    far.wrap_x = near.wrap_x = 1;
 
     GfcSprite hero;
-    gfc_sprite_init(&hero, 2 * TILE, MAP_Y + 9 * TILE, TILE, TILE, sheet);
+    gfc_sprite_init(&hero, 0, 0, TILE, TILE, sheet);
     gfc_sprite_to_frame(&hero, STAND_R);
-    hero.layer.z = 1;
 
+    far.layer.z = 0;
+    near.layer.z = 1;
+    level.layer.z = 2;
+    hero.layer.z = 3;
     GfcLayerManager layers;
     gfc_layers_init(&layers);
-    gfc_layers_add(&layers, &map.layer);
+    gfc_layers_add(&layers, &far.layer);
+    gfc_layers_add(&layers, &near.layer);
+    gfc_layers_add(&layers, &level.layer);
     gfc_layers_add(&layers, &hero.layer);
 
+    /* particles live in level coordinates and bounce off the level's solid tiles */
     GfcParticles fx;
-    if (gfc_particles_init(&fx, &map, SOLID, 600) != GFC_OK) gfc_error("Out of memory");
+    if (gfc_particles_init(&fx, &level, SOLID, 500) != GFC_OK) gfc_error("Out of memory");
 
-    GfcFixed x = GFC_FX_FROM_INT(hero.layer.x), y = GFC_FX_FROM_INT(hero.layer.y), vy = 0;
-    int on_ground = 0, facing = 1, walking = 0, next;
-    int jump_buffer = 0, coyote = 0;
+    /* hero in level pixels (fixed point), starting on the ground at the left */
+    GfcFixed x = GFC_FX(3 * TILE), y = GFC_FX(21 * TILE), vy = 0;
+    int on_ground = 0, facing = 1, walking = 0, jump_buffer = 0, coyote = 0, next;
+
+    /* camera: top left of the view in level pixels */
+    int cam_x_max = level.layer.width - GFC_W, cam_y_max = level.layer.height - VIEW_H;
+    GfcFixed cam_x = 0, cam_y = GFC_FX_FROM_INT(cam_y_max);
 
     for (int frame = 0; ; frame++) {
         gfc_wait_tick();
         gfc_input_update();
-        next = selftest && frame == 84 ? SCENE_PARALLAX : scene_request(SCENE_PLATFORMER);
+        next = selftest && frame == 110 ? SCENE_PADTEST : scene_request(SCENE_WORLD);
         if (next != SCENE_STAY) break;
 
-        /* walking (self-test: walk right for the first 48 frames) */
-        int dir = (gfc_key_down(KEY_RIGHT) || gfc_button_down(BTN_RIGHT) || (selftest && frame < 48))
+        /* running (self-test: run right for 70 frames) */
+        int dir = (gfc_key_down(KEY_RIGHT) || gfc_button_down(BTN_RIGHT) || (selftest && frame < 70))
                 - (gfc_key_down(KEY_LEFT) || gfc_button_down(BTN_LEFT));
         if (dir) facing = dir;
         GfcFixed nx = x + dir * gfc_fx_mul(SPEED, FRAME_DT);
-        if (!hits_wall(&map, nx, y)) x = nx;
+        if (!hits_wall(&level, nx, y)) x = nx;
 
         /* jumping: a press is remembered for a few frames, and works shortly after leaving an edge */
-        if (gfc_key_pressed(KEY_SPACE) || gfc_key_pressed(KEY_UP) || gfc_button_pressed(BTN_1) ||
-            (selftest && frame == 20))
+        if (gfc_key_pressed(KEY_SPACE) || gfc_button_pressed(BTN_1) || (selftest && frame == 30))
             jump_buffer = JUMP_BUFFER;
-        if (jump_buffer && coyote) { vy = -JUMP; jump_buffer = 0; coyote = 0; }
+        if (jump_buffer && coyote) {
+            vy = -JUMP;
+            jump_buffer = coyote = 0;
+            gfc_snd_play(sfx[SFX_JUMP]);
+        }
 
         /* gravity and vertical movement */
         vy += gfc_fx_mul(GRAVITY, FRAME_DT);
         GfcFixed ny = y + gfc_fx_mul(vy, FRAME_DT);
-        if (hits_wall(&map, x, ny)) {
+        if (hits_wall(&level, x, ny)) {
             if (vy > 0) {
-                if (!on_ground && vy > GFC_FX(200))      /* landing dust */
+                if (!on_ground && vy > GFC_FX(200)) {          /* hard landing: dust and a thump */
                     gfc_particles_emit(&fx, x + GFC_FX(8), y + GFC_FX(15), 0, GFC_FX(-40), GFC_FX(1.4), 14,
                                        GFC_FX(0.5), GFC_FX(120), DUST_HOT, DUST_COLD);
-                y &= ~(GFC_FX_ONE - 1);                     /* whole pixel, then settle on the floor */
-                while (!hits_wall(&map, x, y + GFC_FX_ONE)) y += GFC_FX_ONE;
+                    gfc_snd_play_ex(sfx[SFX_LAND], 48, 0);
+                }
+                y &= ~(GFC_FX_ONE - 1);                         /* whole pixel, then settle on the floor */
+                while (!hits_wall(&level, x, y + GFC_FX_ONE)) y += GFC_FX_ONE;
             }
             vy = 0;
         } else {
             y = ny;
         }
-
-        /* standing = solid ground one pixel below the feet (not only in frames that hit it) */
-        on_ground = vy >= 0 && hits_wall(&map, x, y + GFC_FX_ONE);
+        on_ground = vy >= 0 && hits_wall(&level, x, y + GFC_FX_ONE);
         if (on_ground) { vy = 0; coyote = COYOTE; } else if (coyote) coyote--;
         if (jump_buffer) jump_buffer--;
-        hero.layer.x = GFC_FX_TO_INT(x);
-        hero.layer.y = GFC_FX_TO_INT(y);
 
         /* animation */
         if (!on_ground) {
@@ -178,111 +222,76 @@ static int run_platformer(GfcImage *sheet)
             walking = 0;
         }
 
-        /* particles: sparks from the hero, and a fountain on the right platform */
-        int sparks = gfc_key_pressed(KEY_LCTRL) || gfc_key_pressed(KEY_X) || gfc_button_pressed(BTN_2) ||
-                     (selftest && (frame == 62 || frame == 74));
-        if (sparks)
+        /* sparks from the hero */
+        if (gfc_key_pressed(KEY_LCTRL) || gfc_button_pressed(BTN_2) || (selftest && (frame == 80 || frame == 95))) {
             gfc_particles_emit(&fx, x + GFC_FX_FROM_INT(8 + facing * 6), y + GFC_FX(6), facing * GFC_FX(140),
                                GFC_FX(-120), GFC_FX(0.7), 50, GFC_FX(1.2), GFC_FX(300), SPARK_HOT, SPARK_COLD);
-        gfc_particles_emit(&fx, GFC_FX(17 * TILE + 8), GFC_FX(MAP_Y + 8 * TILE - 1), 0, GFC_FX(-150),
-                           GFC_FX(0.35), 2, GFC_FX(1.1), GFC_FX(260), SPARK_HOT, SPARK_COLD);
+            gfc_snd_play(sfx[SFX_SPARK]);
+        }
+
+        /* camera follows the hero (an eighth of the distance per frame), within the level;
+         * up/down on the stick looks further up or down */
+        int look = (gfc_key_down(KEY_DOWN) || gfc_button_down(BTN_DOWN))
+                 - (gfc_key_down(KEY_UP) || gfc_button_down(BTN_UP) || (selftest && frame > 70));
+        int tx = GFC_FX_TO_INT(x) + 8 - GFC_W / 2, ty = GFC_FX_TO_INT(y) + 8 - VIEW_H / 2;
+        if (tx < 0) tx = 0;
+        if (tx > cam_x_max) tx = cam_x_max;
+        if (ty > cam_y_max) ty = cam_y_max;
+        ty += look * 64;                                    /* look from where the camera would rest */
+        if (ty < 0) ty = 0;
+        if (ty > cam_y_max) ty = cam_y_max;
+        cam_x += (GFC_FX_FROM_INT(tx) - cam_x) / 8;
+        cam_y += (GFC_FX_FROM_INT(ty) - cam_y) / 8;
+        int cx = GFC_FX_TO_INT(cam_x), cy = GFC_FX_TO_INT(cam_y), up = cam_y_max - cy;
+
+        /* fountains, only while on screen */
+        for (unsigned i = 0; i < sizeof FOUNTAINS / sizeof FOUNTAINS[0]; i++) {
+            int fxp = FOUNTAINS[i][0] - cx, fyp = FOUNTAINS[i][1] - cy;
+            if (fxp > -16 && fxp < GFC_W + 16 && fyp > -40 && fyp < VIEW_H + 16)
+                gfc_particles_emit(&fx, GFC_FX_FROM_INT(FOUNTAINS[i][0]), GFC_FX_FROM_INT(FOUNTAINS[i][1]), 0,
+                                   GFC_FX(-150), GFC_FX(0.35), 2, GFC_FX(1.1), GFC_FX(260), SPARK_HOT, SPARK_COLD);
+        }
+
+        /* positions on screen: level and hero with the camera, backgrounds at 1/2 and 1/4,
+         * the sky gradient at 1/8 */
+        level.layer.x = -cx;
+        level.layer.y = MAP_Y - cy;
+        near.layer.x = -cx / 2;
+        near.layer.y = 120 + up / 2;
+        far.layer.x = -cx / 4;
+        far.layer.y = 70 + up / 4;
+        hero.layer.x = GFC_FX_TO_INT(x) - cx;
+        hero.layer.y = GFC_FX_TO_INT(y) + MAP_Y - cy;
 
         gfc_layers_tick(&layers, 1000 / 70);
         gfc_particles_update(&fx, FRAME_DT);
 
         /* draw */
-        gfc_rect(0, 0, GFC_W, MAP_Y, 0);
+        draw_sky(up / 8, far.layer.y + 4 * TILE);              /* far rows 4-5 are solid */
         gfc_layers_draw(&layers);
         gfc_particles_draw(&fx);
-        gfc_printf(2, 0, 15, "1/3 Platformer  parts %3d  fps %2d  pad %c",
-                   gfc_particles_alive(&fx), fps_update(), gfc_joy_present() ? 'Y' : 'N');
-        gfc_print(24, MAP_Y + 20, 14, "Arrows/pad move, Space/1 jump");
-        gfc_print(24, MAP_Y + 30, 14, "Ctrl/X/2 sparks, Esc quits");
-        gfc_print(24, MAP_Y + 40, 14, "Tab/pad 3: next scene");
+        gfc_rect(0, 0, GFC_W, MAP_Y, 0);
+        gfc_printf(2, 0, 15, "1/2 World  fps %2d  parts %3d  SB %c FM %c", fps_update(), gfc_particles_alive(&fx),
+                   gfc_has(GFC_DEV_SB) ? 'Y' : 'N', gfc_has(GFC_DEV_OPL) ? 'Y' : 'N');
+        if (frame < 70 * 6) {
+            gfc_print(8, MAP_Y + 6, 14, "Pad: run, 1 jump, 2 sparks, 3 next");
+            gfc_print(8, MAP_Y + 16, 14, "Up/down: look around");
+        }
         gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
         gfc_present();
 
         if (frame == 0) gfc_pal_fade(sheet->palette, 20);
-        if (selftest && frame == 82) save_shot("SHOT1.RAW");
+        if (selftest && frame == 100) save_shot("SHOT1.RAW");
     }
 
     gfc_particles_free(&fx);
-    gfc_tiled_free(&map);
-    return next;
-}
-
-/* --------------------------------------------------------- scene 2: parallax */
-
-#define SKY_TOP 64             /* sky gradient: palette 64..95 */
-#define SCROLL  GFC_FX(120)    /* camera speed, pixels per second */
-
-static void draw_sky(void)
-{
-    /* 32 bands of 6 pixels from palette 64 (top) to 95 (horizon) */
-    for (int i = 0; i < 32; i++) gfc_rect(0, MAP_Y + i * 6, GFC_W, 6, (unsigned char)(SKY_TOP + i));
-}
-
-static int run_parallax(GfcImage *sheet)
-{
-    GfcTiledLayer far, near, level;
-    if (gfc_tiled_init(&far, 0, 70, 20, 4, sheet, TILE, TILE) != GFC_OK ||
-        gfc_tiled_init(&near, 0, 120, 20, 3, sheet, TILE, TILE) != GFC_OK ||
-        gfc_tiled_init(&level, 0, MAP_Y, 60, 12, sheet, TILE, TILE) != GFC_OK)
-        gfc_error("Out of memory");
-    if (gfc_tiled_load(&far, "DATA/FAR.BIN") != GFC_OK ||
-        gfc_tiled_load(&near, "DATA/NEAR.BIN") != GFC_OK ||
-        gfc_tiled_load(&level, "DATA/LEVEL.BIN") != GFC_OK)
-        gfc_error("Cannot load the parallax level files in DATA");
-
-    far.masked = near.masked = level.masked = 1;
-    far.wrap_x = near.wrap_x = 1;
-    far.layer.z = 0;
-    near.layer.z = 1;
-    level.layer.z = 2;
-
-    GfcLayerManager layers;
-    gfc_layers_init(&layers);
-    gfc_layers_add(&layers, &level.layer);
-    gfc_layers_add(&layers, &near.layer);
-    gfc_layers_add(&layers, &far.layer);
-
-    GfcFixed cam = 0, cam_max = GFC_FX_FROM_INT(level.layer.width - GFC_W);
-    int next;
-
-    for (int frame = 0; ; frame++) {
-        gfc_wait_tick();
-        gfc_input_update();
-        next = selftest && frame == 142 ? SCENE_PADTEST : scene_request(SCENE_PARALLAX);
-        if (next != SCENE_STAY) break;
-
-        int dir = (gfc_key_down(KEY_RIGHT) || gfc_button_down(BTN_RIGHT) || selftest)
-                - (gfc_key_down(KEY_LEFT) || gfc_button_down(BTN_LEFT));
-        cam += dir * (SCROLL / 70);
-        if (cam < 0) cam = 0;
-        if (cam > cam_max) cam = cam_max;
-
-        level.layer.x = -GFC_FX_TO_INT(cam);
-        near.layer.x  = -GFC_FX_TO_INT(cam / 2);
-        far.layer.x   = -GFC_FX_TO_INT(cam / 4);
-
-        gfc_rect(0, 0, GFC_W, MAP_Y, 0);
-        draw_sky();
-        gfc_layers_draw(&layers);
-        gfc_printf(2, 0, 15, "2/3 Parallax  fps %2d   pad 3: next", fps_update());
-        gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
-        gfc_present();
-
-        if (frame == 0) gfc_pal_fade(sheet->palette, 20);
-        if (selftest && frame == 140) save_shot("SHOT2.RAW");
-    }
-
     gfc_tiled_free(&level);
     gfc_tiled_free(&near);
     gfc_tiled_free(&far);
     return next;
 }
 
-/* ---------------------------------------------------------- scene 3: pad test */
+/* ---------------------------------------------------------- scene 2: pad test */
 
 #define GREEN 17
 #define GREY  29
@@ -308,7 +317,7 @@ static int run_padtest(GfcImage *sheet)
         gfc_joy_raw(&x, &y, &cx, &cy, &port);
 
         gfc_clear(0);
-        gfc_print(2, 0, 15, "3/3 Pad test    pad 3: next scene");
+        gfc_print(2, 0, 15, "2/2 Pad test    pad 3: next scene");
         gfc_printf(8, 18, 14, "Gameport: %s", gfc_joy_present() ? "found" : "not found");
         gfc_printf(8, 32, 15, "Port 201h: %02X = %c%c%c%c %c%c%c%c", port,
                    port & 0x80 ? '1' : '0', port & 0x40 ? '1' : '0', port & 0x20 ? '1' : '0', port & 0x10 ? '1' : '0',
@@ -331,12 +340,13 @@ static int run_padtest(GfcImage *sheet)
         }
 
         gfc_printf(8, 154, 15, "Last key scancode: %02X", gfc_key_last());
-        gfc_print(8, 168, 15, "Press each button once, photo");
+        gfc_printf(8, 168, 15, "Sound Blaster: %s   OPL: %s", gfc_has(GFC_DEV_SB) ? "yes" : "no",
+                   gfc_has(GFC_DEV_OPL) ? "yes" : "no");
         gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
         gfc_present();
 
         if (frame == 0) gfc_pal_fade(sheet->palette, 20);
-        if (selftest && frame == 58) save_shot("SHOT3.RAW");
+        if (selftest && frame == 58) save_shot("SHOT2.RAW");
     }
     return next;
 }
@@ -349,21 +359,24 @@ int main(int argc, char **argv)
 
     if (gfc_init() != GFC_OK) { puts("GFC.VGA: init failed"); return 1; }
 
-    GfcImage *platformer = gfc_pcx_load("DATA/SHEET.PCX");
-    GfcImage *parallax = gfc_pcx_load("DATA/PARALLAX.PCX");
-    if (!platformer) gfc_error("Cannot load DATA/SHEET.PCX");
-    if (!parallax) gfc_error("Cannot load DATA/PARALLAX.PCX");
+    GfcImage *sheet = gfc_pcx_load("DATA/WORLD.PCX");
+    if (!sheet) gfc_error("Cannot load DATA/WORLD.PCX");
 
-    int scene = selftest ? SCENE_PLATFORMER : SCENE_PADTEST;
+    int sfx[3] = { gfc_snd_load("DATA/JUMP.WAV"), gfc_snd_load("DATA/LAND.WAV"), gfc_snd_load("DATA/SPARK.WAV") };
+    for (int i = 0; i < 3; i++)
+        if (sfx[i] < 0) gfc_error("Cannot load the sound effects in DATA");
+    gfc_music_volume(48);
+    gfc_music_play("DATA/SONG.GFM", 1);
+
+    int scene = SCENE_WORLD;
     while (scene != SCENE_QUIT) {
         fade_out();
-        if (scene == SCENE_PLATFORMER)    scene = run_platformer(platformer);
-        else if (scene == SCENE_PARALLAX) scene = run_parallax(parallax);
-        else                              scene = run_padtest(platformer);
+        scene = scene == SCENE_WORLD ? run_world(sheet, sfx) : run_padtest(sheet);
     }
 
-    gfc_image_free(parallax);
-    gfc_image_free(platformer);
+    gfc_music_stop();
+    for (int i = 0; i < 3; i++) gfc_snd_free(sfx[i]);
+    gfc_image_free(sheet);
     gfc_shutdown();
     printf("GFC.VGA demo " DEMO_VERSION ": quit with Esc (last key scancode %02X).\n", gfc_key_last());
     return 0;

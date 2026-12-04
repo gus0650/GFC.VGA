@@ -6,8 +6,8 @@ It is built with the DJGPP cross-compiler, and every build can be played in the 
 GFC.VGA is part of the GFC family next to [GFC.XNA](https://github.com/gus0650/GFC.XNA), [GFC.Amiga](https://github.com/gus0650/GFC.Amiga) and [GFC.Java](https://github.com/gus0650/GFC.Java).
 Its API mirrors GFC.XNA: each C# class becomes a C struct plus functions with the same verbs.
 
-> Status: in planning. The repo currently holds the test build (Mode 13h, PCX loading, Sound Blaster DMA, OPL FM).
-> The API in [docs/API.md](docs/API.md) is a proposal and can still change.
+> Status: early version. Everything in the feature list works and is shown in `examples/demo`;
+> the API in [docs/API.md](docs/API.md) can still change.
 
 ## Features
 
