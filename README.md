@@ -16,6 +16,7 @@ Its API mirrors GFC.XNA: each C# class becomes a C struct plus functions with th
 - Tilemaps drawn from a tile sheet, with get/set cell
 - Loading binary level files into tilemaps (one raw byte per cell)
 - Sprites with frames, animation, transparency, clipping and box collisions
+- Bodies: boxes that move through tilemaps, stop flush at walls and bounce off each other
 - Layer manager with z order
 - Particle system with gravity, drag, tile bounces and colour fade
 - Game controller (PC gameport) and keyboard input, "down" and "pressed this frame"

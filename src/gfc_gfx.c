@@ -297,6 +297,103 @@ int gfc_tile_solid(const GfcTiledLayer *m, int px, int py, int solid)
     return m->cells[(ly / m->th) * m->cols + lx / m->tw] > solid;
 }
 
+/* Does the box (map pixels) touch a tile above 'solid'? Outside the map counts as solid. */
+int gfc_box_solid(const GfcTiledLayer *m, int x, int y, int w, int h, int solid)
+{
+    if (x < 0 || y < 0 || x + w > m->layer.width || y + h > m->layer.height) return 1;
+    int c0 = x / m->tw, c1 = (x + w - 1) / m->tw, r1 = (y + h - 1) / m->th;
+    for (int r = y / m->th; r <= r1; r++)
+        for (int c = c0; c <= c1; c++)
+            if (m->cells[r * m->cols + c] > solid) return 1;
+    return 0;
+}
+
+/* ======================= bodies ======================= */
+
+#define STEP_MAX GFC_FX(8)                   /* moves in steps of at most 8 px: no tunnelling */
+
+static int body_solid(const GfcBody *b, const GfcTiledLayer *m, int solid, GfcFixed x, GfcFixed y)
+{
+    return gfc_box_solid(m, GFC_FX_TO_INT(x), GFC_FX_TO_INT(y), b->w, b->h, solid);
+}
+
+/* Moves along one axis by d; on a wall, stops right in front of it and returns the side hit. */
+static int body_axis(GfcBody *b, const GfcTiledLayer *m, int solid, GfcFixed d, int horiz)
+{
+    GfcFixed *p = horiz ? &b->x : &b->y;
+    while (d) {
+        GfcFixed s = d > STEP_MAX ? STEP_MAX : d < -STEP_MAX ? -STEP_MAX : d;
+        GfcFixed np = *p + s;
+        if (!body_solid(b, m, solid, horiz ? np : b->x, horiz ? b->y : np)) { *p = np; d -= s; continue; }
+        int dir = s > 0 ? 1 : -1;                    /* blocked: go pixel by pixel up to the wall */
+        *p = GFC_FX_FROM_INT(GFC_FX_TO_INT(*p));
+        for (int i = 0; i < 9; i++) {
+            GfcFixed q = *p + GFC_FX_FROM_INT(dir);
+            if (body_solid(b, m, solid, horiz ? q : b->x, horiz ? b->y : q)) break;
+            *p = q;
+        }
+        return horiz ? (dir > 0 ? GFC_HIT_RIGHT : GFC_HIT_LEFT) : (dir > 0 ? GFC_HIT_BOTTOM : GFC_HIT_TOP);
+    }
+    return 0;
+}
+
+/* Moves by the velocity over dt seconds, first x then y, and stops at solid tiles.
+ * Returns the sides that hit something (GFC_HIT_...). The velocity is left alone: the game
+ * decides whether to stop, bounce or slide. */
+int gfc_body_move(GfcBody *b, const GfcTiledLayer *map, int solid, GfcFixed dt)
+{
+    return body_axis(b, map, solid, gfc_fx_mul(b->vx, dt), 1) |
+           body_axis(b, map, solid, gfc_fx_mul(b->vy, dt), 0);
+}
+
+int gfc_body_on_ground(const GfcBody *b, const GfcTiledLayer *map, int solid)
+{
+    return body_solid(b, map, solid, b->x, b->y + GFC_FX_ONE);
+}
+
+/* Pushes p by d along one axis if that does not put it into a wall; returns what it moved. */
+static GfcFixed body_push(GfcBody *p, const GfcTiledLayer *m, int solid, GfcFixed d, int horiz)
+{
+    GfcFixed x = p->x + (horiz ? d : 0), y = p->y + (horiz ? 0 : d);
+    if (m && body_solid(p, m, solid, x, y)) return 0;
+    p->x = x; p->y = y;
+    return d;
+}
+
+/* If the two boxes overlap: pushes them apart along the axis of least overlap and bounces
+ * them like billiard balls on that axis (elastic, by mass; mass 0 = immovable). The map
+ * (may be NULL) keeps them out of walls. Returns 1 if they touched. */
+int gfc_body_bounce(GfcBody *a, GfcBody *b, const GfcTiledLayer *map, int solid)
+{
+    if (!a->mass && !b->mass) return 0;
+    GfcFixed ax1 = a->x + GFC_FX_FROM_INT(a->w), ay1 = a->y + GFC_FX_FROM_INT(a->h);
+    GfcFixed bx1 = b->x + GFC_FX_FROM_INT(b->w), by1 = b->y + GFC_FX_FROM_INT(b->h);
+    GfcFixed ox = (ax1 < bx1 ? ax1 : bx1) - (a->x > b->x ? a->x : b->x);
+    GfcFixed oy = (ay1 < by1 ? ay1 : by1) - (a->y > b->y ? a->y : b->y);
+    if (ox <= 0 || oy <= 0) return 0;
+
+    int horiz = ox < oy;
+    GfcFixed over = horiz ? ox : oy;
+    int sign = horiz ? (a->x + ax1 < b->x + bx1 ? -1 : 1) : (a->y + ay1 < b->y + by1 ? -1 : 1);  /* a's way out */
+
+    /* separate: each by half, or all of it by the one that can move */
+    GfcFixed share_a = !a->mass ? 0 : !b->mass ? over : over / 2;
+    GfcFixed moved = body_push(a, map, solid, sign * share_a, horiz) * sign;
+    body_push(b, map, solid, -sign * (over - moved), horiz);
+
+    /* bounce: only if they move towards each other */
+    GfcFixed *va = horiz ? &a->vx : &a->vy, *vb = horiz ? &b->vx : &b->vy;
+    if ((long long)(*va - *vb) * sign >= 0) return 1;
+    if (!a->mass)      *vb = 2 * *va - *vb;
+    else if (!b->mass) *va = 2 * *vb - *va;
+    else {
+        long long ma = a->mass, mb = b->mass, ua = *va, ub = *vb;
+        *va = (GfcFixed)(((ma - mb) * ua + 2 * mb * ub) / (ma + mb));
+        *vb = (GfcFixed)(((mb - ma) * ub + 2 * ma * ua) / (ma + mb));
+    }
+    return 1;
+}
+
 /* ======================= layer manager ======================= */
 
 void gfc_layers_init(GfcLayerManager *lm) { lm->count = 0; }

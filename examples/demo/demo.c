@@ -3,7 +3,7 @@
  * Scene 1, world: a 60 x 24 tile level loaded from a binary file, scrolling in 4 directions
  *   over a parallax hill layer at 1/2 speed and a sky gradient. An
  *   animated hero runs and jumps; the camera follows him. Particles: sparks, landing dust
- *   and spark fountains on some platforms. Sound Blaster effects and OPL music.
+ *   and spark fountains on some platforms. Flying blobs bounce off walls, each other and the hero. Sound Blaster effects and OPL music.
  * Scene 2, pad test: raw gameport values, buttons 1-4 and the last key scancode.
  *
  *   Stick / arrows    run, look around
@@ -21,7 +21,7 @@
 #include <bios.h>
 #include "gfc.h"
 
-#define DEMO_VERSION "v0.9"       /* raise with every change to the demo or the library */
+#define DEMO_VERSION "v0.10"       /* raise with every change to the demo or the library */
 
 #define TILE     16
 #define MAP_Y    8                /* top 8 pixels hold the status line */
@@ -74,6 +74,7 @@ static void fade_out(void)
 #define SPEED    GFC_FX(90)       /* pixels per second */
 #define JUMP     GFC_FX(260)
 #define GRAVITY  GFC_FX(640)
+#define MAX_FALL GFC_FX(400)      /* pixels per second */
 #define JUMP_BUFFER 8             /* frames a jump press is remembered before landing */
 #define COYOTE      6             /* frames a jump still works after walking off an edge */
 
@@ -86,6 +87,14 @@ static const unsigned char WALK_L[] = { HERO + 4, HERO + 3, HERO + 5, HERO + 3 }
 #define STAND_L  (HERO + 3)
 #define JUMP_R   (HERO + 6)
 #define JUMP_L   (HERO + 7)
+#define BLOB     (HERO + 8)       /* 2 frames */
+static const unsigned char BLOB_ANIM[] = { BLOB, BLOB + 1 };
+#define BLOBS    7
+#define BLOB_MAX GFC_FX(150)      /* speed limit after a push from the hero */
+
+/* blob start positions (level pixels) and speeds (pixels per second) */
+static const int BLOB_START[BLOBS][4] = { { 120, 260, 50, -35 }, { 300, 300, -60, 30 }, { 420, 120, 45, 55 },
+    { 600, 220, -40, -50 }, { 760, 280, 65, 25 }, { 860, 100, -55, 40 }, { 200, 60, 35, 60 } };
 
 #define SKY_TOP    64             /* sky gradient: palette 64..95 */
 #define SPARK_HOT  240
@@ -96,20 +105,6 @@ static const unsigned char WALK_L[] = { HERO + 4, HERO + 3, HERO + 5, HERO + 3 }
 /* spark fountains on platforms, in level pixels */
 static const int FOUNTAINS[][2] = { { 53 * TILE + 8, 20 * TILE - 1 }, { 15 * TILE + 8, 17 * TILE - 1 },
                                     { 43 * TILE + 8, 4 * TILE - 1 }, { 30 * TILE + 8, 11 * TILE - 1 } };
-
-/* Solid tile at level pixel (x, y)? Outside the level counts as solid. */
-static int solid_px(const GfcTiledLayer *map, int x, int y)
-{
-    if (x < 0 || y < 0 || x >= map->layer.width || y >= map->layer.height) return 1;
-    return map->cells[(y / map->th) * map->cols + x / map->tw] > SOLID;
-}
-
-/* Is any of the hero's box corners (inset by 2 px at the sides) inside a wall? */
-static int hits_wall(const GfcTiledLayer *map, GfcFixed x, GfcFixed y)
-{
-    int l = GFC_FX_TO_INT(x) + 2, r = GFC_FX_TO_INT(x) + 13, t = GFC_FX_TO_INT(y), b = GFC_FX_TO_INT(y) + 15;
-    return solid_px(map, l, t) || solid_px(map, r, t) || solid_px(map, l, b) || solid_px(map, r, b);
-}
 
 /* 32 bands of 6 pixels from palette 64 (top) to 95 (horizon), moved down by 'shift' pixels.
  * Only down to 'bottom': below that the hills' solid body hides the sky anyway. */
@@ -141,21 +136,42 @@ static int run_world(GfcImage *sheet, const int *sfx)
     gfc_sprite_init(&hero, 0, 0, TILE, TILE, sheet);
     gfc_sprite_to_frame(&hero, STAND_R);
 
+    /* blobs: a body for the physics, a sprite for the picture */
+    GfcBody blob[BLOBS];
+    GfcSprite blob_spr[BLOBS];
+    int blob_touch[BLOBS];
+    for (int i = 0; i < BLOBS; i++) {
+        GfcBody *b = &blob[i];
+        b->x = GFC_FX_FROM_INT(BLOB_START[i][0]);
+        b->y = GFC_FX_FROM_INT(BLOB_START[i][1]);
+        b->vx = GFC_FX_FROM_INT(BLOB_START[i][2]);
+        b->vy = GFC_FX_FROM_INT(BLOB_START[i][3]);
+        b->w = 14; b->h = 12; b->mass = 1;
+        while (gfc_box_solid(&level, GFC_FX_TO_INT(b->x), GFC_FX_TO_INT(b->y), b->w, b->h, SOLID))
+            b->y -= GFC_FX(4);                              /* start in the air */
+        gfc_sprite_init(&blob_spr[i], 0, 0, TILE, TILE, sheet);
+        gfc_sprite_play_anim(&blob_spr[i], BLOB_ANIM, 2, 200 + 30 * i, 1);
+        blob_spr[i].layer.z = 3;
+        blob_touch[i] = 0;
+    }
+
     near.layer.z = 1;
     level.layer.z = 2;
-    hero.layer.z = 3;
+    hero.layer.z = 4;
     GfcLayerManager layers;
     gfc_layers_init(&layers);
     gfc_layers_add(&layers, &near.layer);
     gfc_layers_add(&layers, &level.layer);
+    for (int i = 0; i < BLOBS; i++) gfc_layers_add(&layers, &blob_spr[i].layer);
     gfc_layers_add(&layers, &hero.layer);
 
     /* particles live in level coordinates and bounce off the level's solid tiles */
     GfcParticles fx;
     if (gfc_particles_init(&fx, &level, SOLID, 500) != GFC_OK) gfc_error("Out of memory");
 
-    /* hero in level pixels (fixed point), starting on the ground at the left */
-    GfcFixed x = GFC_FX(3 * TILE), y = GFC_FX(21 * TILE), vy = 0;
+    /* hero: a 12 x 16 body in level pixels, 2 px in from the sprite's left edge;
+     * mass 0: he pushes blobs and is not pushed */
+    GfcBody hb = { GFC_FX(3 * TILE + 2), GFC_FX(21 * TILE), 0, 0, 12, 16, 0 };
     int on_ground = 0, facing = 1, walking = 0, jump_buffer = 0, coyote = 0, next;
 
     /* camera: top left of the view in level pixels */
@@ -184,38 +200,52 @@ static int run_world(GfcImage *sheet, const int *sfx)
         int dir = (gfc_key_down(KEY_RIGHT) || gfc_button_down(BTN_RIGHT) || (selftest && frame < 70))
                 - (gfc_key_down(KEY_LEFT) || gfc_button_down(BTN_LEFT));
         if (dir) facing = dir;
-        GfcFixed nx = x + dir * gfc_fx_mul(SPEED, dt);
-        if (!hits_wall(&level, nx, y)) x = nx;
+        hb.vx = dir * SPEED;
 
         /* jumping: a press is remembered for a few frames, and works shortly after leaving an edge */
         if (gfc_key_pressed(KEY_SPACE) || gfc_button_pressed(BTN_1) || (selftest && frame == 30))
             jump_buffer = JUMP_BUFFER;
         if (jump_buffer && coyote) {
-            vy = -JUMP;
+            hb.vy = -JUMP;
             jump_buffer = coyote = 0;
             gfc_snd_play(sfx[SFX_JUMP]);
         }
 
-        /* gravity and vertical movement */
-        vy += gfc_fx_mul(GRAVITY, dt);
-        GfcFixed ny = y + gfc_fx_mul(vy, dt);
-        if (hits_wall(&level, x, ny)) {
-            if (vy > 0) {
-                if (!on_ground && vy > GFC_FX(200)) {          /* hard landing: dust and a thump */
-                    gfc_particles_emit(&fx, x + GFC_FX(8), y + GFC_FX(15), 0, GFC_FX(-40), GFC_FX(1.4), 14,
-                                       GFC_FX(0.5), GFC_FX(120), DUST_HOT, DUST_COLD);
-                    gfc_snd_play_ex(sfx[SFX_LAND], 48, 0);
-                }
-                y &= ~(GFC_FX_ONE - 1);                         /* whole pixel, then settle on the floor */
-                while (!hits_wall(&level, x, y + GFC_FX_ONE)) y += GFC_FX_ONE;
-            }
-            vy = 0;
-        } else {
-            y = ny;
+        /* gravity, then move through the level */
+        hb.vy += gfc_fx_mul(GRAVITY, dt);
+        if (hb.vy > MAX_FALL) hb.vy = MAX_FALL;
+        GfcFixed fall = hb.vy;
+        int hit = gfc_body_move(&hb, &level, SOLID, dt);
+        if (hit & (GFC_HIT_TOP | GFC_HIT_BOTTOM)) hb.vy = 0;
+        if ((hit & GFC_HIT_BOTTOM) && !on_ground && fall > GFC_FX(200)) {     /* hard landing */
+            gfc_particles_emit(&fx, hb.x + GFC_FX(6), hb.y + GFC_FX(15), 0, GFC_FX(-40), GFC_FX(1.4), 14,
+                               GFC_FX(0.5), GFC_FX(120), DUST_HOT, DUST_COLD);
+            gfc_snd_play_ex(sfx[SFX_LAND], 48, 0);
         }
-        on_ground = vy >= 0 && hits_wall(&level, x, y + GFC_FX_ONE);
-        if (on_ground) { vy = 0; coyote = COYOTE; } else if (coyote) coyote--;
+        on_ground = hb.vy >= 0 && gfc_body_on_ground(&hb, &level, SOLID);
+        if (on_ground) { hb.vy = 0; coyote = COYOTE; } else if (coyote) coyote--;
         if (jump_buffer) jump_buffer--;
+        GfcFixed x = hb.x - GFC_FX(2), y = hb.y;            /* the sprite's top left */
+
+        /* blobs: fly, bounce off walls, each other and the hero */
+        for (int i = 0; i < BLOBS; i++) {
+            GfcBody *b = &blob[i];
+            int h = gfc_body_move(b, &level, SOLID, dt);
+            if (h & (GFC_HIT_LEFT | GFC_HIT_RIGHT)) b->vx = -b->vx;
+            if (h & (GFC_HIT_TOP | GFC_HIT_BOTTOM)) b->vy = -b->vy;
+        }
+        for (int i = 0; i < BLOBS; i++)
+            for (int j = i + 1; j < BLOBS; j++) gfc_body_bounce(&blob[i], &blob[j], &level, SOLID);
+        for (int i = 0; i < BLOBS; i++) {
+            GfcBody *b = &blob[i];
+            int touch = gfc_body_bounce(&hb, b, &level, SOLID);
+            if (touch && !blob_touch[i]) gfc_snd_play_ex(sfx[SFX_LAND], 40, 0);
+            blob_touch[i] = touch;
+            if (b->vx > BLOB_MAX) b->vx = BLOB_MAX;
+            if (b->vx < -BLOB_MAX) b->vx = -BLOB_MAX;
+            if (b->vy > BLOB_MAX) b->vy = BLOB_MAX;
+            if (b->vy < -BLOB_MAX) b->vy = -BLOB_MAX;
+        }
 
         /* animation */
         if (!on_ground) {
@@ -271,6 +301,10 @@ static int run_world(GfcImage *sheet, const int *sfx)
         near.layer.y = 120 + up / 2;
         hero.layer.x = GFC_FX_TO_INT(x) - cx;
         hero.layer.y = GFC_FX_TO_INT(y) + MAP_Y - cy;
+        for (int i = 0; i < BLOBS; i++) {                   /* box is at (1, 2) in the 16 x 16 frame */
+            blob_spr[i].layer.x = GFC_FX_TO_INT(blob[i].x) - 1 - cx;
+            blob_spr[i].layer.y = GFC_FX_TO_INT(blob[i].y) - 2 + MAP_Y - cy;
+        }
 
         gfc_layers_tick(&layers, ms);
         gfc_particles_update(&fx, dt);

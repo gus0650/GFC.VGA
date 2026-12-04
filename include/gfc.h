@@ -118,6 +118,24 @@ int           gfc_tiled_load(GfcTiledLayer *m, const char *filename);
 /* ---------- collision ---------- */
 int gfc_collide(const GfcLayer *a, const GfcLayer *b);
 int gfc_tile_solid(const GfcTiledLayer *m, int px, int py, int solid);
+int gfc_box_solid(const GfcTiledLayer *m, int x, int y, int w, int h, int solid);
+
+/* ---------- bodies: boxes that move through a tilemap ---------- */
+typedef struct {
+    GfcFixed x, y;          /* top left, in map pixels */
+    GfcFixed vx, vy;        /* pixels per second */
+    int w, h;               /* box size in pixels */
+    int mass;               /* for gfc_body_bounce; 0 = immovable (pushes, is not pushed) */
+} GfcBody;
+
+#define GFC_HIT_LEFT   1
+#define GFC_HIT_RIGHT  2
+#define GFC_HIT_TOP    4
+#define GFC_HIT_BOTTOM 8
+
+int gfc_body_move(GfcBody *b, const GfcTiledLayer *map, int solid, GfcFixed dt);
+int gfc_body_on_ground(const GfcBody *b, const GfcTiledLayer *map, int solid);
+int gfc_body_bounce(GfcBody *a, GfcBody *b, const GfcTiledLayer *map, int solid);
 
 /* ---------- layer manager ---------- */
 #define GFC_MAX_LAYERS 64

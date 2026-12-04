@@ -29,6 +29,7 @@ for i in range(32):
     P(64 + i, int(10 + 40 * t), int(14 + 34 * t), int(36 + 24 * t))
 P(96, 22, 20, 40); P(97, 28, 26, 48); P(98, 50, 52, 60)
 P(100, 8, 28, 16); P(101, 12, 36, 20); P(102, 6, 20, 12)
+P(104, 36, 10, 40); P(105, 52, 20, 54); P(106, 62, 44, 62); P(107, 63, 63, 63); P(108, 10, 2, 14)   # blob
 ramp = [(63, 63, 63), (63, 63, 40), (63, 60, 20), (63, 52, 8), (63, 44, 0), (63, 36, 0), (60, 28, 0), (56, 20, 0),
         (50, 14, 0), (44, 10, 0), (38, 6, 0), (32, 4, 0), (26, 2, 0), (20, 0, 0), (14, 0, 0), (8, 0, 0)]
 for i, c in enumerate(ramp): P(240 + i, *c)
@@ -100,6 +101,16 @@ def hero(flip, leg, jump=False):
     if leg == 2: rect(6, 12, 7, 14, 36); rect(8, 12, 9, 14, 36); rect(6, 15, 7, 15, 37); rect(9, 15, 10, 15, 37)
     return im
 hero_frames = [hero(0, 0), hero(0, 1), hero(0, 2), hero(1, 0), hero(1, 1), hero(1, 2), hero(0, 0, True), hero(1, 0, True)]
+
+# flying blob, 2 frames (round, squashed); the box in the demo is 14 x 12 at (1, 2)
+def blob(squash):
+    im = new_tile(); d = ImageDraw.Draw(im)
+    box = (1, 3, 14, 13) if squash else (2, 2, 13, 13)
+    d.ellipse(box, fill=104); d.ellipse((box[0] + 1, box[1] + 1, box[2] - 2, box[3] - 2), fill=105)
+    d.ellipse((box[0] + 3, box[1] + 2, box[0] + 5, box[1] + 3), fill=106)
+    for ex in (6, 9): d.rectangle((ex, 6 + squash, ex, 8), fill=108); d.point((ex, 6 + squash), fill=107)
+    return im
+hero_frames += [blob(0), blob(1)]                       # frames 88 and 89
 
 rows = (HERO_FIRST + len(hero_frames) + 19) // 20
 sheet = Image.new('P', (20 * T, rows * T), 0)

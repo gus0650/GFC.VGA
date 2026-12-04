@@ -209,9 +209,41 @@ Returns `GFC_ERR_FILE` if the file is missing and `GFC_ERR_FORMAT` if it is shor
 ```c
 int gfc_collide(const GfcLayer *a, const GfcLayer *b);                  /* bounding boxes overlap */
 int gfc_tile_solid(const GfcTiledLayer *m, int px, int py, int solid);  /* tile at pixel > solid */
+int gfc_box_solid(const GfcTiledLayer *m, int x, int y, int w, int h, int solid);  /* any tile under the box, map pixels */
 ```
 
 `gfc_tile_solid()` uses the same rule as GFC.XNA: tiles with a number above `solid` are walls. Pixels outside the map count as solid.
+
+## Bodies
+
+A body is a box that moves through a tilemap: hero, enemies, items. The library does the moving and the collisions; gravity, jumping and controls stay in the game.
+
+```c
+typedef struct {
+    GfcFixed x, y;          /* top left, in map pixels */
+    GfcFixed vx, vy;        /* pixels per second */
+    int w, h;               /* box size in pixels */
+    int mass;               /* for gfc_body_bounce; 0 = immovable */
+} GfcBody;
+
+int gfc_body_move(GfcBody *b, const GfcTiledLayer *map, int solid, GfcFixed dt);  /* GFC_HIT_... flags */
+int gfc_body_on_ground(const GfcBody *b, const GfcTiledLayer *map, int solid);
+int gfc_body_bounce(GfcBody *a, GfcBody *b, const GfcTiledLayer *map, int solid);
+```
+
+- `gfc_body_move()` moves by velocity × dt, first along x, then along y, in steps of at most 8 pixels so fast bodies cannot pass through a tile. At a wall it stops flush and reports the side: `GFC_HIT_LEFT`, `GFC_HIT_RIGHT`, `GFC_HIT_TOP`, `GFC_HIT_BOTTOM`. The velocity is left alone; the game decides: stop (`vy = 0` on landing), bounce (`vx = -vx`) or anything else.
+- `gfc_body_on_ground()`: solid tile right below the box.
+- `gfc_body_bounce()`: if the boxes overlap, pushes them apart along the axis with the smaller overlap and bounces them on that axis like billiard balls (elastic, by mass). Equal masses swap their speed; a body with mass 0 pushes the other one and keeps going. The map keeps pushed bodies out of walls (may be NULL). Returns 1 if they touched. Boxes, not circles: simple and fast, good enough for small objects.
+
+A platform hero:
+
+```c
+hero.vx = dir * SPEED;
+hero.vy += gfc_fx_mul(GRAVITY, dt);
+int hit = gfc_body_move(&hero, &level, SOLID, dt);
+if (hit & (GFC_HIT_TOP | GFC_HIT_BOTTOM)) hero.vy = 0;
+if (jump_pressed && gfc_body_on_ground(&hero, &level, SOLID)) hero.vy = -JUMP;
+```
 
 ## Layer manager
 
