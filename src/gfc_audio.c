@@ -432,7 +432,8 @@ static void music_update(void)
 {
     if (!song_playing || !opl_ok) return;
     unsigned long now = gfc_ms();
-    if (now - song_next_ms > 2000) song_next_ms = now;  /* after a long stall, don't race to catch up */
+    if ((long)(now - song_next_ms) > 2000) song_next_ms = now;   /* long stall: don't race to catch up
+                                                                   (signed: the next step is usually still ahead) */
     while (song_playing && (long)(now - song_next_ms) >= 0) {
         const unsigned char *row = song_data + (long)song_step * song_channels;
         for (int ch = 0; ch < song_channels; ch++) {

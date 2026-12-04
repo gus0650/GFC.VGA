@@ -21,7 +21,7 @@
 #include <bios.h>
 #include "gfc.h"
 
-#define DEMO_VERSION "v0.6"       /* raise with every change to the demo or the library */
+#define DEMO_VERSION "v0.7"       /* raise with every change to the demo or the library */
 
 #define TILE     16
 #define MAP_Y    8                /* top 8 pixels hold the status line */
@@ -236,6 +236,8 @@ static int run_world(GfcImage *sheet, const int *sfx)
         }
 
         /* sparks from the hero */
+        if (gfc_key_pressed(KEY_M) || gfc_button_pressed(BTN_4) || (selftest && frame == 60))
+            far.layer.visible = !far.layer.visible;            /* 3 or 2 parallax layers */
         if (gfc_key_pressed(KEY_LCTRL) || gfc_button_pressed(BTN_2) || (selftest && (frame == 80 || frame == 95))) {
             gfc_particles_emit(&fx, x + GFC_FX_FROM_INT(8 + facing * 6), y + GFC_FX(6), facing * GFC_FX(140),
                                GFC_FX(-120), GFC_FX(0.7), 50, GFC_FX(1.2), GFC_FX(300), SPARK_HOT, SPARK_COLD);
@@ -282,15 +284,15 @@ static int run_world(GfcImage *sheet, const int *sfx)
         gfc_particles_update(&fx, dt);
 
         /* draw */
-        draw_sky(up / 8, far.layer.y + 4 * TILE);              /* far rows 4-5 are solid */
+        draw_sky(up / 8, far.layer.visible ? far.layer.y + 4 * TILE : GFC_H);              /* far rows 4-5 are solid */
         gfc_layers_draw(&layers);
         gfc_particles_draw(&fx);
         gfc_rect(0, 0, GFC_W, MAP_Y, 0);
-        gfc_printf(2, 0, 15, "1/2 World  fps %2d  parts %3d  SB %c FM %c", fps_update(), gfc_particles_alive(&fx),
+        gfc_printf(2, 0, 15, "1/2 World %dL fps %2d parts %3d SB %c FM %c", far.layer.visible ? 3 : 2, fps_update(), gfc_particles_alive(&fx),
                    gfc_has(GFC_DEV_SB) ? 'Y' : 'N', gfc_has(GFC_DEV_OPL) ? 'Y' : 'N');
         if (frame < 70 * 6) {
             gfc_print(8, MAP_Y + 6, 14, "Pad: run, 1 jump, 2 sparks, 3 next");
-            gfc_print(8, MAP_Y + 16, 14, "Up/down: look around");
+            gfc_print(8, MAP_Y + 16, 14, "Up/down: look around, 4: layers");
         }
         gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
         gfc_present();
