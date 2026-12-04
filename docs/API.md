@@ -78,12 +78,16 @@ int  gfc_has(int device);          /* GFC_DEV_SB, GFC_DEV_OPL, GFC_DEV_JOY */
 unsigned char *gfc_screen(void);     /* back buffer, GFC_W * GFC_H bytes */
 void gfc_clear(unsigned char colour);
 void gfc_vsync(void);
-void gfc_present(void);              /* wait for vsync, copy back buffer to VGA memory */
+void gfc_present(void);              /* show the back buffer (see page flipping below) */
+void gfc_page_flip(int on);          /* 1 = Mode X page flipping (default), 0 = plain Mode 13h */
+int  gfc_page_flip_on(void);
 void gfc_pixel(int x, int y, unsigned char colour);
 void gfc_rect(int x, int y, int w, int h, unsigned char colour);   /* filled, clipped */
 ```
 
 All drawing goes to the back buffer. Nothing appears until `gfc_present()`. Double buffering stays with the game: it decides when to clear, draw and present.
+
+The screen runs in Mode X by default: the same 320x200 in 256 colours, with two pages in video memory. `gfc_present()` sorts the back buffer into the four VGA planes, writes it into the hidden page and switches pages. It only waits for the refresh when the hidden page could still be on screen, so a frame that takes a little longer than one refresh runs at, say, 45 fps instead of dropping to half the refresh rate. The plane sorting costs a few ms per frame on a 486. `gfc_page_flip(0)` switches to plain Mode 13h: wait for the refresh, then one copy; cheaper, but the frame rate snaps to the refresh rate or half of it. Drawing works the same in both.
 
 ## Palette
 
