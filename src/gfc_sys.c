@@ -16,8 +16,6 @@
 
 static unsigned char back[GFC_W * GFC_H];
 static unsigned char *vga;
-static void modex_init(void);
-static void refresh_measure(void);
 static unsigned char font8[256 * 8];
 static int started;
 
@@ -225,18 +223,6 @@ void gfc_wait_tick(void)
     next_tick += 2;                              /* 2 timer ticks = 1/70 s */
 }
 
-/* Time in PIT steps (1.193 MHz) since gfc_init, for timing the screen refresh. */
-static unsigned long pit_time(void)
-{
-    static unsigned long last;
-    unsigned long c1, c2, t;
-    unsigned p;
-    do { c1 = timer_count; p = pit_read(); c2 = timer_count; } while (c1 != c2);
-    t = c1 * PIT_DIV + (PIT_DIV - p);
-    if ((long)(t - last) < 0) t = last;  /* counter reloaded, interrupt not yet served */
-    return last = t;
-}
-
 /* ======================= system ======================= */
 
 static void set_mode(int m)
@@ -263,11 +249,9 @@ int gfc_init(void)
     if (!__djgpp_nearptr_enable()) return GFC_ERR_MEMORY;
     vga = (unsigned char *)(0xA0000 + __djgpp_conventional_base);
     set_mode(0x13);
-    modex_init();
     load_font();
     kb_install();
     timer_install();                     /* also puts the PIT in mode 2, used by joy_read */
-    refresh_measure();
     gfc_joy_calibrate();
     gfc_audio_init();
     next_tick = timer_count;
@@ -309,122 +293,16 @@ int gfc_has(int device)
 unsigned char *gfc_screen(void) { return back; }
 void gfc_clear(unsigned char c) { memset(back, c, sizeof back); }
 
-/* The screen runs in Mode X (Mode 13h with chain-4 off): same 320x200, 256 colours, but all
- * 256 KB of video memory can be reached, so there are two screen pages. gfc_present copies
- * the back buffer into the hidden page and switches to it. It only waits for the refresh when
- * the hidden page could still be on screen, so a frame that takes a bit longer than one
- * refresh does not drop straight to half the rate. */
-#define PAGE_BYTES 16384                 /* per plane; 16000 used */
-#define GUARD      600                   /* PIT steps, 0.5 ms */
-static int draw_page = 1, flip_on;
-static unsigned char reg_mem, reg_under, reg_mode;      /* Mode 13h values, to switch back */
-static unsigned long vr_t0, vr_period = 1193182 / 70, flip_time;
-
-static void modex_init(void)
-{
-    outportb(0x3C4, 0x04); reg_mem = inportb(0x3C5);
-    outportb(0x3D4, 0x14); reg_under = inportb(0x3D5);
-    outportb(0x3D4, 0x17); reg_mode = inportb(0x3D5);
-    flip_on = 1;
-    outportb(0x3C4, 0x04); outportb(0x3C5, (inportb(0x3C5) & ~0x08) | 0x04);   /* chain-4 off */
-    outportb(0x3D4, 0x14); outportb(0x3D5, inportb(0x3D5) & ~0x40);           /* no dword mode */
-    outportb(0x3D4, 0x17); outportb(0x3D5, inportb(0x3D5) | 0x40);            /* byte mode */
-    outportw(0x3C4, 0x0F02);                                                   /* all planes */
-    memset(vga, 0, 65536);
-    draw_page = 1;
-}
-
-/* Waits for the start of the next vertical retrace and notes when it came. */
-static void retrace_wait(void)
+void gfc_vsync(void)
 {
     while (inportb(0x3DA) & 8) ;
     while (!(inportb(0x3DA) & 8)) ;
-    unsigned long t = pit_time();
-    if (vr_t0) {                         /* refine the refresh period */
-        unsigned long n = (t - vr_t0 + vr_period / 2) / vr_period;
-        if (n > 0 && n < 4096) {
-            unsigned long p = (t - vr_t0) / n;
-            if (p > 1193182 / 100 && p < 1193182 / 40) vr_period = p;
-        }
-    }
-    vr_t0 = t;
-}
-
-static void refresh_measure(void)
-{
-    retrace_wait();
-    unsigned long t = vr_t0;
-    for (int i = 0; i < 20; i++) retrace_wait();
-    unsigned long p = (vr_t0 - t) / 20;
-    if (p > 1193182 / 100 && p < 1193182 / 40) vr_period = p;
-    flip_time = vr_t0;
-}
-
-void gfc_vsync(void) { retrace_wait(); }
-
-/* 1 = page flipping (Mode X, default), 0 = plain Mode 13h: wait for the refresh, then copy. */
-void gfc_page_flip(int on)
-{
-    if (!started || !on == !flip_on) return;
-    if (on) { modex_init(); return; }
-    retrace_wait();
-    outportb(0x3C4, 0x04); outportb(0x3C5, reg_mem);
-    outportb(0x3D4, 0x14); outportb(0x3D5, reg_under);
-    outportb(0x3D4, 0x17); outportb(0x3D5, reg_mode);
-    outportw(0x3C4, 0x0F02);
-    outportw(0x3D4, 0x000C); outportw(0x3D4, 0x000D);
-    flip_on = 0;
-}
-
-int gfc_page_flip_on(void) { return flip_on; }
-
-/* Has the screen been refreshed since the last page switch, i.e. is the hidden page free? */
-static int flip_done(void)
-{
-    unsigned long now = pit_time();
-    unsigned long since = now - flip_time;
-    if (since > vr_period + GUARD) return 1;             /* longer than one refresh */
-    if (now - vr_t0 > 1193182) return 0;                 /* phase too old to trust */
-    unsigned long from = flip_time + GUARD;              /* switch takes effect at the next retrace */
-    unsigned long k = (from - vr_t0) / vr_period + 1;
-    unsigned long next = vr_t0 + k * vr_period;
-    return (long)(now - (next + GUARD)) > 0;
 }
 
 void gfc_present(void)
 {
-    if (!flip_on) {
-        retrace_wait();
-        memcpy(vga, back, sizeof back);
-        gfc_audio_update();
-        return;
-    }
-    if (!flip_done()) retrace_wait();
-    /* Sort the pixels into the 4 planes: pixel x goes to plane x & 3. 16 pixels at a time,
-     * as a 4x4 byte transpose in 32-bit registers, into RAM; then each plane in one copy. */
-    static unsigned long planes[4][GFC_W * GFC_H / 16];
-    const unsigned long *src = (const unsigned long *)back;
-    for (int i = 0; i < GFC_W * GFC_H / 16; i++, src += 4) {
-        unsigned long a = src[0], b = src[1], c = src[2], d = src[3];
-        unsigned long t0 = (a & 0x00FF00FF) | (b & 0x00FF00FF) << 8;          /* a0 b0 a2 b2 */
-        unsigned long t1 = (a >> 8 & 0x00FF00FF) | (b & 0xFF00FF00);         /* a1 b1 a3 b3 */
-        unsigned long t2 = (c & 0x00FF00FF) | (d & 0x00FF00FF) << 8;
-        unsigned long t3 = (c >> 8 & 0x00FF00FF) | (d & 0xFF00FF00);
-        planes[0][i] = (t0 & 0xFFFF) | t2 << 16;
-        planes[1][i] = (t1 & 0xFFFF) | t3 << 16;
-        planes[2][i] = t0 >> 16 | (t2 & 0xFFFF0000);
-        planes[3][i] = t1 >> 16 | (t3 & 0xFFFF0000);
-    }
-    unsigned char *dst = vga + draw_page * PAGE_BYTES;
-    for (int p = 0; p < 4; p++) {
-        outportw(0x3C4, 0x02 | (0x100 << p));            /* write to plane p only */
-        memcpy(dst, planes[p], sizeof planes[p]);
-    }
-    unsigned addr = draw_page * PAGE_BYTES;
-    outportw(0x3D4, 0x0C | (addr & 0xFF00));
-    outportw(0x3D4, 0x0D | (addr & 0x00FF) << 8);
-    flip_time = pit_time();
-    draw_page ^= 1;
+    gfc_vsync();
+    memcpy(vga, back, sizeof back);
     gfc_audio_update();                  /* keeps the sound mixer and the music going */
 }
 

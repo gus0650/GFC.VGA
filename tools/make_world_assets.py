@@ -1,4 +1,4 @@
-# Generates the demo's world: WORLD.PCX (one palette for everything), FAR.BIN, NEAR.BIN,
+# Generates the demo's world: WORLD.PCX (one palette for everything), NEAR.BIN,
 # LEVEL.BIN, the sound effects JUMP.WAV, LAND.WAV, SPARK.WAV and the song SONG.GFM.
 #
 # WORLD.PCX: 16x16 tiles, 20 per row.
@@ -71,8 +71,6 @@ def strip(h, height_fn, fill, edge, extra=None):
         if extra: extra(d, x, top)
     return im
 TAU = 2 * math.pi
-far = strip(64, lambda x: 30 - 18 * math.sin(TAU * x / 320 * 2) - 10 * math.sin(TAU * x / 320 * 5 + 1) + 6 * abs(math.sin(TAU * x / 320 * 9)),
-            96, 97, lambda d, x, top: d.line([x, top, x, min(63, top + 3)], fill=98) if top < 18 else None)
 hill = lambda x: 22 - 10 * math.sin(TAU * x / 320 * 3 + 2) - 6 * math.sin(TAU * x / 320 * 7)
 near = strip(48, hill, 101, 100)
 nd = ImageDraw.Draw(near)
@@ -81,7 +79,6 @@ for x in range(8, 320, 37):
 def cut(im):
     return [tile_id(im.crop((c * T, r * T, c * T + T, r * T + T))) for r in range(im.height // T) for c in range(im.width // T)]
 def solid(colour): return tile_id(Image.new('P', (T, T), colour))
-far_map = cut(far) + [solid(96)] * 20 * 2              # 20x6: strip + mountain body below
 near_map = cut(near) + [solid(101)] * 20 * 3           # 20x6: strip + hill body below
 assert len(tiles) <= HERO_FIRST, len(tiles)
 
@@ -126,7 +123,6 @@ platforms = [(5, 19, 4, BRICK), (14, 17, 3, BRICK), (26, 19, 5, STONE), (34, 16,
 for c0, r, n, t in platforms:
     for c in range(c0, c0 + n): lv[r][c] = t
 for r in (20, 21): lv[r][30] = STONE; lv[r][48] = STONE
-open(out + '/FAR.BIN', 'wb').write(bytes(far_map))
 open(out + '/NEAR.BIN', 'wb').write(bytes(near_map))
 open(out + '/LEVEL.BIN', 'wb').write(bytes(v for row in lv for v in row))
 

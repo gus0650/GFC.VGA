@@ -1,7 +1,7 @@
 /* GFC.VGA demo: one scrolling world that shows the whole library.
  *
  * Scene 1, world: a 60 x 24 tile level loaded from a binary file, scrolling in 4 directions
- *   over two parallax layers (mountains at 1/4, hills at 1/2) and a sky gradient. An
+ *   over a parallax hill layer at 1/2 speed and a sky gradient. An
  *   animated hero runs and jumps; the camera follows him. Particles: sparks, landing dust
  *   and spark fountains on some platforms. Sound Blaster effects and OPL music.
  * Scene 2, pad test: raw gameport values, buttons 1-4 and the last key scancode.
@@ -21,7 +21,7 @@
 #include <bios.h>
 #include "gfc.h"
 
-#define DEMO_VERSION "v0.8"       /* raise with every change to the demo or the library */
+#define DEMO_VERSION "v0.9"       /* raise with every change to the demo or the library */
 
 #define TILE     16
 #define MAP_Y    8                /* top 8 pixels hold the status line */
@@ -112,7 +112,7 @@ static int hits_wall(const GfcTiledLayer *map, GfcFixed x, GfcFixed y)
 }
 
 /* 32 bands of 6 pixels from palette 64 (top) to 95 (horizon), moved down by 'shift' pixels.
- * Only down to 'bottom': below that the mountains' solid body hides the sky anyway. */
+ * Only down to 'bottom': below that the hills' solid body hides the sky anyway. */
 static void draw_sky(int shift, int bottom)
 {
     gfc_rect(0, MAP_Y, GFC_W, shift, SKY_TOP);
@@ -127,29 +127,25 @@ static int run_world(GfcImage *sheet, const int *sfx)
 {
     enum { SFX_JUMP, SFX_LAND, SFX_SPARK };
 
-    GfcTiledLayer far, near, level;
-    if (gfc_tiled_init(&far, 0, 0, 20, 6, sheet, TILE, TILE) != GFC_OK ||
-        gfc_tiled_init(&near, 0, 0, 20, 6, sheet, TILE, TILE) != GFC_OK ||
+    GfcTiledLayer near, level;            /* 2 layers plus sky: a budget a 486 manages at 60 fps */
+    if (gfc_tiled_init(&near, 0, 0, 20, 6, sheet, TILE, TILE) != GFC_OK ||
         gfc_tiled_init(&level, 0, 0, 60, 24, sheet, TILE, TILE) != GFC_OK)
         gfc_error("Out of memory");
-    if (gfc_tiled_load(&far, "DATA/FAR.BIN") != GFC_OK ||
-        gfc_tiled_load(&near, "DATA/NEAR.BIN") != GFC_OK ||
+    if (gfc_tiled_load(&near, "DATA/NEAR.BIN") != GFC_OK ||
         gfc_tiled_load(&level, "DATA/LEVEL.BIN") != GFC_OK)
         gfc_error("Cannot load the level files in DATA");
-    far.masked = near.masked = level.masked = 1;
-    far.wrap_x = near.wrap_x = 1;
+    near.masked = level.masked = 1;
+    near.wrap_x = 1;
 
     GfcSprite hero;
     gfc_sprite_init(&hero, 0, 0, TILE, TILE, sheet);
     gfc_sprite_to_frame(&hero, STAND_R);
 
-    far.layer.z = 0;
     near.layer.z = 1;
     level.layer.z = 2;
     hero.layer.z = 3;
     GfcLayerManager layers;
     gfc_layers_init(&layers);
-    gfc_layers_add(&layers, &far.layer);
     gfc_layers_add(&layers, &near.layer);
     gfc_layers_add(&layers, &level.layer);
     gfc_layers_add(&layers, &hero.layer);
@@ -236,11 +232,6 @@ static int run_world(GfcImage *sheet, const int *sfx)
         }
 
         /* sparks from the hero */
-        if (gfc_key_pressed(KEY_M) || gfc_button_pressed(BTN_4) || (selftest && frame == 60)) {
-            /* cycles 3 layers + flip, 2 layers + flip, 3 layers + Mode 13h, 2 layers + Mode 13h */
-            if (!far.layer.visible) gfc_page_flip(!gfc_page_flip_on());
-            far.layer.visible = !far.layer.visible;
-        }
         if (gfc_key_pressed(KEY_LCTRL) || gfc_button_pressed(BTN_2) || (selftest && (frame == 80 || frame == 95))) {
             gfc_particles_emit(&fx, x + GFC_FX_FROM_INT(8 + facing * 6), y + GFC_FX(6), facing * GFC_FX(140),
                                GFC_FX(-120), GFC_FX(0.7), 50, GFC_FX(1.2), GFC_FX(300), SPARK_HOT, SPARK_COLD);
@@ -278,8 +269,6 @@ static int run_world(GfcImage *sheet, const int *sfx)
         level.layer.y = MAP_Y - cy;
         near.layer.x = -cx / 2;
         near.layer.y = 120 + up / 2;
-        far.layer.x = -cx / 4;
-        far.layer.y = 70 + up / 4;
         hero.layer.x = GFC_FX_TO_INT(x) - cx;
         hero.layer.y = GFC_FX_TO_INT(y) + MAP_Y - cy;
 
@@ -287,15 +276,15 @@ static int run_world(GfcImage *sheet, const int *sfx)
         gfc_particles_update(&fx, dt);
 
         /* draw */
-        draw_sky(up / 8, far.layer.visible ? far.layer.y + 4 * TILE : GFC_H);              /* far rows 4-5 are solid */
+        draw_sky(up / 8, near.layer.y + 3 * TILE);             /* near rows 3-5 are solid */
         gfc_layers_draw(&layers);
         gfc_particles_draw(&fx);
         gfc_rect(0, 0, GFC_W, MAP_Y, 0);
-        gfc_printf(2, 0, 15, "1/2 %dL %s fps %2d parts %3d SB %c FM %c", far.layer.visible ? 3 : 2, gfc_page_flip_on() ? "flip" : "13h ", fps_update(), gfc_particles_alive(&fx),
+        gfc_printf(2, 0, 15, "1/2 World  fps %2d  parts %3d  SB %c FM %c", fps_update(), gfc_particles_alive(&fx),
                    gfc_has(GFC_DEV_SB) ? 'Y' : 'N', gfc_has(GFC_DEV_OPL) ? 'Y' : 'N');
         if (frame < 70 * 6) {
             gfc_print(8, MAP_Y + 6, 14, "Pad: run, 1 jump, 2 sparks, 3 next");
-            gfc_print(8, MAP_Y + 16, 14, "Up/down: look around, 4: mode");
+            gfc_print(8, MAP_Y + 16, 14, "Up/down: look around");
         }
         gfc_print(GFC_W - 16 - 8 * 4 - 2, GFC_H - 10, 15, DEMO_VERSION);
         gfc_present();
@@ -307,7 +296,6 @@ static int run_world(GfcImage *sheet, const int *sfx)
     gfc_particles_free(&fx);
     gfc_tiled_free(&level);
     gfc_tiled_free(&near);
-    gfc_tiled_free(&far);
     return next;
 }
 

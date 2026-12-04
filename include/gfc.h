@@ -40,8 +40,6 @@ unsigned char *gfc_screen(void);
 void gfc_clear(unsigned char colour);
 void gfc_vsync(void);
 void gfc_present(void);
-void gfc_page_flip(int on);       /* 1 = Mode X page flipping (default), 0 = Mode 13h copy after vsync */
-int  gfc_page_flip_on(void);
 void gfc_pixel(int x, int y, unsigned char colour);
 void gfc_rect(int x, int y, int w, int h, unsigned char colour);
 
